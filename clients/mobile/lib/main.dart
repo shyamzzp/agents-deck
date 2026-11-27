@@ -227,8 +227,18 @@ class _DeckAppState extends State<DeckApp> {
     final view = WidgetsBinding.instance.platformDispatcher.views.first;
     final size = view.physicalSize / view.devicePixelRatio;
     final short = math.min(size.width, size.height).round();
-    final sent = await source.layout(short);
+    var sent = await source.layout(short);
     if (sent == null || !mounted) return;
+    // This screen kept its own deck before they lived on the Mac, and the
+    // Mac holds none for it: hand it over rather than lose it. It is taken
+    // once; after that the Mac is where this screen is set up.
+    if (!sent.stored && _layout != const DeckLayout()) {
+      final form = short < 600 ? 'phone' : 'tablet';
+      if ((await source.seedLayout(_layout, form)).isOk) {
+        sent = _layout;
+      }
+      if (!mounted) return;
+    }
     // The filter on the artifacts page belongs to the device, so what the
     // Mac sends never takes it away.
     final next = sent.withArtifactKind(_layout.artifactKind);

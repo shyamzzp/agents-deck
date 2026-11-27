@@ -59,6 +59,7 @@ class DeckLayout {
     this.titles = const {},
     this.haptics = const HapticSettings(on: true),
     this.artifactKind = '',
+    this.stored = true,
   });
 
   /// Every page that has not been given its own shape.
@@ -89,6 +90,12 @@ class DeckLayout {
   /// Which kind the artifacts page is showing: one of [artifactKinds], "" for
   /// all of them. Kept here so the page opens on the same one next time.
   final String artifactKind;
+
+  /// Whether this deck was set up on the Mac, or is only the default for the
+  /// screen. False lets a screen that kept its own layout before they lived
+  /// on the Mac hand that layout over, once. Not written to the file: it is
+  /// about where the deck came from, not what it is.
+  final bool stored;
 
   DeckShape shapeOf(int page) => perPage[page] ?? fallback;
 
@@ -273,6 +280,7 @@ class DeckLayout {
     final att = _shape(j['needsYou']);
     final r = j['ring'];
     return DeckLayout(
+      stored: j['stored'] != false,
       fallback: fallback,
       perPage: pages,
       attention: att == fallback ? null : att,

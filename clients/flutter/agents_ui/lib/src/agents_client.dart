@@ -134,6 +134,11 @@ abstract class AgentsSource {
   /// the caller keeps what it had.
   Future<DeckLayout?> layout(int shortestSide);
 
+  /// `POST /v1/layout` — hands this screen's own deck to the Mac, which
+  /// takes it only while it holds none for this device. The one time a
+  /// screen writes a layout: afterwards it is set up on the Mac.
+  Future<AgentsResult> seedLayout(DeckLayout layout, String form);
+
   /// `GET /v1/cloud` — the Codex sessions on another computer that were
   /// chosen for this deck, with the host and whether it is answering.
   Future<DeckCloud> cloud();
@@ -823,6 +828,10 @@ class HttpAgentsClient implements AgentsSource {
     if (json == null || json.isEmpty) return null;
     return DeckLayout.fromJson(json);
   }
+
+  @override
+  Future<AgentsResult> seedLayout(DeckLayout layout, String form) =>
+      _postPath(['v1', 'layout'], {...layout.toJson(), 'form': form});
 
   @override
   Future<DeckCloud> cloud() async =>

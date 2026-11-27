@@ -62,7 +62,7 @@ func wireAdmin(a *admin.Admin, srv *server.Server, hub *link.Hub, links *link.Ma
 	// the watcher and the choosing both live in the management API.
 	srv.Cloud, srv.CloudSend = a.CloudState, a.SendToCloud
 	// Each screen's own deck, kept here and read by the screen that draws it.
-	srv.Layout = a.DeviceLayout
+	srv.Layout, srv.LayoutSeed = a.DeviceLayout, a.SeedLayout
 	a.PairInfo = func() (string, string) {
 		if srv.CA == nil {
 			return "", ""

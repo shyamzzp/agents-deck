@@ -222,12 +222,17 @@ type Server struct {
 	// device says which kind of screen it is so a phone and a tablet can
 	// differ; nil leaves /v1/layout empty and the screen falls back to what
 	// it drew last.
-	Layout  func(device, form string) map[string]any
-	logins  loginCodes
-	apiOnce sync.Once
-	held    stash    // the magic trick: what the receiver holds (stash.go)
-	queue   delivery // typing queued prompts in (queue.go)
-	apiMux  *http.ServeMux
+	Layout func(device, form string) map[string]any
+
+	// LayoutSeed takes a screen's own deck when this computer holds none for
+	// it: the one time a device may write a layout, so a phone set up before
+	// layouts lived here does not lose what it had.
+	LayoutSeed func(device, form string, body map[string]any) (int, error)
+	logins     loginCodes
+	apiOnce    sync.Once
+	held       stash    // the magic trick: what the receiver holds (stash.go)
+	queue      delivery // typing queued prompts in (queue.go)
+	apiMux     *http.ServeMux
 }
 
 // sharedAPI is one API mux for in-process callers (Dispatch).
@@ -378,6 +383,25 @@ func (s *Server) api() *http.ServeMux {
 			device = d.Name
 		}
 		writeJSON(w, http.StatusOK, s.Layout(device, form))
+	})
+	mux.HandleFunc("POST /v1/layout", func(w http.ResponseWriter, r *http.Request) {
+		d, ok := s.deviceOf(r)
+		if !ok || s.LayoutSeed == nil {
+			writeErr(w, http.StatusNotImplemented, "a screen's deck is set up on the computer the service runs on")
+			return
+		}
+		var body map[string]any
+		if json.NewDecoder(io.LimitReader(r.Body, 16<<10)).Decode(&body) != nil {
+			writeErr(w, http.StatusBadRequest, "send the layout as JSON")
+			return
+		}
+		form, _ := body["form"].(string)
+		code, err := s.LayoutSeed(d.Name, form, body)
+		if err != nil {
+			writeErr(w, code, err.Error())
+			return
+		}
+		w.WriteHeader(code)
 	})
 	mux.HandleFunc("GET /v1/cloud", func(w http.ResponseWriter, r *http.Request) {
 		if s.Cloud == nil {

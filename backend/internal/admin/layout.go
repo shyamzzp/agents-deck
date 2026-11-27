@@ -39,6 +39,10 @@ func (a *Admin) DeviceLayout(device, form string) map[string]any {
 		// edited by hand. The screen gets a deck it can draw rather than none.
 		out = layout.Default(form)
 	}
+	// Whether this device's deck was set up here, or is only the default for
+	// its screen. A screen that kept its own layout before layouts moved to
+	// the Mac uses this to hand that layout over, once.
+	out["stored"] = len(saved) > 1 || (len(saved) == 1 && saved["form"] == nil)
 	if device == "" || form == "" {
 		return out
 	}
@@ -122,4 +126,35 @@ func (a *Admin) screens(w http.ResponseWriter, r *http.Request) {
 		out = append(out, clean)
 	}
 	writeJSON(w, 200, map[string]any{"screens": out})
+}
+
+// SeedLayout takes a deck from the screen that drew it, once. It is how a
+// phone that kept its own layout before they moved here hands that layout
+// over rather than losing it: a screen already set up on this computer is
+// never overwritten from a device, since this is where screens are set up.
+func (a *Admin) SeedLayout(device, form string, body map[string]any) (int, error) {
+	device = strings.TrimSpace(device)
+	if device == "" || len(device) > 64 {
+		return http.StatusBadRequest, errors.New("which device?")
+	}
+	saved, _ := deviceLayouts(a.readConfig())[device].(map[string]any)
+	if len(saved) > 1 || (len(saved) == 1 && saved["form"] == nil) {
+		return http.StatusConflict, errors.New("this screen is already set up on this computer")
+	}
+	if form == "" {
+		form, _ = saved["form"].(string)
+	}
+	clean, err := layout.Clean(form, body)
+	if err != nil {
+		return http.StatusBadRequest, err
+	}
+	if err := a.editConfig(func(cfg map[string]any) error {
+		all := deviceLayouts(cfg)
+		all[device] = clean
+		cfg[layoutsKey] = all
+		return nil
+	}); err != nil {
+		return http.StatusConflict, err
+	}
+	return http.StatusNoContent, nil
 }

@@ -705,6 +705,12 @@ class FakeAgentsSource implements AgentsSource {
     return deckLayout;
   }
 
+  @override
+  Future<AgentsResult> seedLayout(DeckLayout layout, String form) async {
+    calls.add(('seedLayout', form, layout.toJson()));
+    return AgentsResult.ok;
+  }
+
   /// What a Mac with an SSH host set up would answer. Tests that want the
   /// page without a host, or with the host down, set [cloudState] instead.
   DeckCloud? cloudState;
