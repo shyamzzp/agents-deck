@@ -4360,6 +4360,33 @@ function drawCloud() {
       ssh.host ? btn('Disconnect', (e) => saveSSHHost('', e.currentTarget, err), 'd') : null,
       btn('Save', (e) => saveSSHHost($('#ssh-host').value.trim(), e.currentTarget, err))))));
 
+  if (ssh.host) {
+    const pinned = ssh.pinned || [];
+    const chosen = (ssh.sessions || []).filter((x) => pinned.includes(x.id));
+    out.push(sec('On the deck', pinned.length ? `${plural(pinned.length, 'session')} chosen` : null, null,
+      h('div', { class: 'blk fit' },
+        chosen.length ? chosen.map((x) => sshRow(x, true))
+          : pinned.length
+            // Chosen, but the host has not said anything about them yet: a
+            // fresh connection, or one that dropped. Saying "nothing chosen"
+            // here would contradict the count beside the heading.
+            ? row('Waiting for the host', `${plural(pinned.length, 'session')} chosen, none reported yet.`, [], { name: true, pic: ico('wifi'), off: true })
+            : row('Nothing chosen yet', 'Pick the sessions that belong on the phone and the tablet.', [], { name: true, pic: ico('phone'), off: true }))));
+
+    const list = S.sshList;
+    const picker = [];
+    if (S.sshListErr) picker.push(errorBox(S.sshListErr.message, (e) => loadSSHList(e.currentTarget)));
+    else if (!list) picker.push(h('div', { class: 'blk pad' },
+      h('p', { class: 'txt' }, 'Ask the other computer what it is running. Every look is a connection over SSH, so it is asked for rather than followed.'),
+      h('div', { class: 'actions' }, btn('Look for sessions', (e) => loadSSHList(e.currentTarget)))));
+    else if (!list.length) picker.push(h('div', { class: 'blk pad' },
+      h('p', { class: 'txt' }, 'No unarchived Codex sessions on that computer.'),
+      h('div', { class: 'actions' }, btn('Look again', (e) => loadSSHList(e.currentTarget)))));
+    else picker.push(h('div', { class: 'blk fit' }, list.map((x) => sshRow(x, pinned.includes(x.id)))),
+      h('div', { class: 'actions' }, btn('Look again', (e) => loadSSHList(e.currentTarget))));
+    out.push(sec('On that computer', null, null, ...picker));
+  }
+
   // Signing in wants a password or a key passphrase, and a web page is the
   // wrong place to ask for either, so the first connection is made in a
   // terminal and the deck reuses it.
@@ -4369,6 +4396,42 @@ function drawCloud() {
     h('p', { class: 'txt dim' }, 'The other computer needs the helper at ~/.local/bin/agents-deck-codex-reader, and codex on its PATH.'))));
 
   return out;
+}
+
+// The sessions on the other computer, asked for when you open the picker
+// rather than followed: each list is an SSH round trip, and a session you
+// have not chosen is of no interest to the deck.
+async function loadSSHList(el) {
+  if (el) el.disabled = true;
+  S.sshListErr = null;
+  try {
+    S.sshList = await api('GET', `/admin/v1/ssh-codex/sessions?host=${encodeURIComponent(S.ssh?.host || '')}`);
+  } catch (e) {
+    S.sshListErr = e;
+  }
+  if (S.page === 'cloud') draw(true);
+}
+
+async function setSSHPin(id, on, el) {
+  el.disabled = true;
+  try {
+    const r = await api('POST', '/admin/v1/ssh-codex/pins', { host: S.ssh.host, id, pinned: on });
+    S.ssh = r.state;
+    toast(on ? 'Added to the deck.' : 'Taken off the deck.');
+    draw(true);
+  } catch (e) {
+    toast(e.message);
+    el.disabled = false;
+  }
+}
+
+// One session as a row, named by its title and placed by its folder.
+function sshRow(session, pinned) {
+  const when = session.lastActive ? ago(session.lastActive) : '';
+  const meta = [session.folder, session.status, when].filter(Boolean).join(' \u00b7 ');
+  return row(session.title || session.folder || session.id.slice(0, 8), meta,
+    [toggle(`Show ${session.title || 'this session'} on the deck`, pinned, (on, el) => setSSHPin(session.id, on, el), { key: `pin-${session.id}` })],
+    { name: true, pic: ico('panel') });
 }
 
 async function saveSSHHost(host, el, err) {
@@ -4442,6 +4505,7 @@ async function route(initial) {
   S.page = page; S.arg = arg;
   if (page === 'newboard' && (!S.nb || S.nb.port !== arg)) S.nb = { port: arg, step: 1, choice: '' };
   if (changed) { S.open = { wifi: '', rename: '', project: '' }; S.confirmLoginOff = false; agentView = null; S.today = null; }
+  if (page !== 'cloud') { S.sshList = null; S.sshListErr = null; }
   if (page !== 'start') S.startForm = null;
   if (page !== 'home') S.panel = false; // Panel view is a way to see Home
   const section = SECTION[page] || page;
