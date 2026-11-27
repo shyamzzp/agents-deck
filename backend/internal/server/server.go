@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"log"
 	"net"
 	"net/http"
 	"net/url"
@@ -658,6 +659,14 @@ func (s *Server) events(w http.ResponseWriter, r *http.Request) {
 	h.Set("Content-Type", "text/event-stream")
 	h.Set("Cache-Control", "no-store")
 	h.Set("X-Accel-Buffering", "no")
+	// A deck that keeps saying it is offline looks the same from the device
+	// whether the stream is dropped here or lost on the way, so say which
+	// side ended it and how long it lasted.
+	who, start := callerOf(r), time.Now()
+	ending := "the client went away"
+	defer func() {
+		log.Printf("events %s: %s after %s", who, ending, time.Since(start).Round(time.Second))
+	}()
 	ch, unsub := s.Store.Subscribe()
 	defer unsub()
 	rc := http.NewResponseController(w)
@@ -671,6 +680,7 @@ func (s *Server) events(w http.ResponseWriter, r *http.Request) {
 		return true
 	}
 	if !send() {
+		ending = "the first state could not be written"
 		return
 	}
 	ping := time.NewTicker(15 * time.Second)
@@ -686,11 +696,13 @@ func (s *Server) events(w http.ResponseWriter, r *http.Request) {
 			default:
 			}
 			if !send() {
+				ending = "a state could not be written"
 				return
 			}
 		case <-ping.C:
 			_ = rc.SetWriteDeadline(time.Now().Add(10 * time.Second))
 			if _, err := io.WriteString(w, ": ping\n\n"); err != nil {
+				ending = "a ping could not be written: " + err.Error()
 				return
 			}
 			fl.Flush()
