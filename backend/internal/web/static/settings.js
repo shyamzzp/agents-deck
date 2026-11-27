@@ -10,7 +10,7 @@ import { petSVG, heartSVG, petKind, levelAt, STAGES, STAGE_NAMES, STAGE_LEVEL, M
 
 import { buildPicker, themes, followThemeChanges } from './theme.js';
 
-const PAGES = ['home', 'agents', 'boards', 'network', 'general', 'appearance', 'updates', 'troubleshoot', 'about'];
+const PAGES = ['home', 'agents', 'boards', 'network', 'cloud', 'general', 'appearance', 'updates', 'troubleshoot', 'about'];
 const SCOPES = [
   { value: 'view', text: 'Look only', icon: 'eye', title: 'Sees the deck, nothing more' },
   { value: 'act', text: 'Can answer', icon: 'reply', title: 'Sees the deck and answers agents' },
@@ -468,7 +468,7 @@ async function load(what) {
   const paths = {
     system: '/admin/v1/system', settings: '/admin/v1/settings', devices: '/admin/v1/devices',
     ports: '/admin/v1/ports', update: '/admin/v1/update', agents: '/admin/v1/agents', diag: '/admin/v1/diagnostics',
-    live: '/v1/live', state: '/v1/state', projects: '/admin/v1/projects', accounts: '/v1/accounts', mcp: '/admin/v1/mcp', bt: '/admin/v1/bluetooth', btBoards: '/admin/v1/bluetooth/boards', jobList: '/admin/v1/jobs', cpu: '/admin/v1/cpu',
+    ssh: '/admin/v1/ssh-codex', live: '/v1/live', state: '/v1/state', projects: '/admin/v1/projects', accounts: '/v1/accounts', mcp: '/admin/v1/mcp', bt: '/admin/v1/bluetooth', btBoards: '/admin/v1/bluetooth/boards', jobList: '/admin/v1/jobs', cpu: '/admin/v1/cpu',
   };
   try {
     const r = await api('GET', paths[what]);
@@ -486,7 +486,7 @@ const loadAll = (...names) => Promise.all(names.map(load));
 function needs(page) {
   return {
     home: ['update', 'devices', 'ports', 'state'], agent: ['state'], start: ['projects', 'agents', 'state', 'live'], general: ['settings'], agents: ['agents', 'live', 'settings'],
-    boards: ['devices', 'ports', 'settings'], board: ['devices', 'ports', 'settings'], network: ['settings', 'devices'],
+    boards: ['devices', 'ports', 'settings'], board: ['devices', 'ports', 'settings'], network: ['settings', 'devices'], cloud: ['ssh'],
     updates: ['update', 'devices'], troubleshoot: ['diag', 'system'], about: ['system', 'update', 'state'],
     newboard: ['ports', 'devices'], flash: ['devices', 'ports'],
     appearance: [],
@@ -4328,10 +4328,66 @@ function drawAppearance() {
   return buildPicker(themeList, { h, row });
 }
 
+// ---- cloud: Codex sessions on another computer, over SSH --------------------------------------
+
+// The connection as a chip: the watcher says online while the helper on the
+// other side keeps talking, and offline once it stops.
+function sshChip(ssh) {
+  if (!ssh.host) return chip('Not set up', 'off st');
+  if (ssh.connection === 'online') return chip('Connected', 'ok st', 'check');
+  if (ssh.connection === 'connecting') return chip('Connecting', 'acc st');
+  return chip('Offline', 'off st', 'offline');
+}
+
+function drawCloud() {
+  const ssh = S.ssh || {};
+  const out = [head('Cloud', 'Sessions on', 'another computer')];
+  const err = h('p', { class: 'sub err', role: 'alert' });
+
+  const meta = ssh.host
+    ? [ssh.connection === 'online' && ssh.lastSeen ? `heard from ${ago(ssh.lastSeen)}` : null, plural((ssh.sessions || []).length, 'session')]
+      .filter(Boolean).join(' \u00b7 ')
+    : 'Codex sessions running on a server you reach over SSH';
+
+  out.push(sec('Host', null, null, h('div', { class: 'blk pad' },
+    row(ssh.host || 'No host yet', meta, [sshChip(ssh)], { name: true, pic: ico('wifi') }),
+    h('div', { class: 'fields' },
+      h('div', { class: 'field' }, h('label', { for: 'ssh-host' }, 'SSH username@hostname, or a name from your SSH config'),
+        h('input', { id: 'ssh-host', type: 'text', autocomplete: 'off', spellcheck: 'false', value: ssh.host || '', 'data-k': 'ssh-host' }))),
+    err,
+    h('div', { class: 'actions' },
+      h('span', { class: 'sub grow' }, 'The deck runs a small helper over SSH and reads the sessions it reports. It never types into them from here.'),
+      ssh.host ? btn('Disconnect', (e) => saveSSHHost('', e.currentTarget, err), 'd') : null,
+      btn('Save', (e) => saveSSHHost($('#ssh-host').value.trim(), e.currentTarget, err))))));
+
+  // Signing in wants a password or a key passphrase, and a web page is the
+  // wrong place to ask for either, so the first connection is made in a
+  // terminal and the deck reuses it.
+  out.push(sec('First connection', null, null, h('div', { class: 'blk pad' },
+    h('p', { class: 'txt' }, 'Sign in once from a terminal on this computer. The deck shares that connection afterwards, so it never asks for your password or passphrase.'),
+    h('p', { class: 'term inl' }, h('span', { class: 'p' }, '$ '), h('span', { class: 'w' }, 'agentctl config --ssh username@hostname')),
+    h('p', { class: 'txt dim' }, 'The other computer needs the helper at ~/.local/bin/agents-deck-codex-reader, and codex on its PATH.'))));
+
+  return out;
+}
+
+async function saveSSHHost(host, el, err) {
+  err.textContent = '';
+  el.disabled = true;
+  try {
+    S.ssh = await api('POST', '/admin/v1/ssh-codex', { host });
+    toast(host ? `Saved ${host}.` : 'Disconnected.');
+    draw(true);
+  } catch (e) {
+    err.textContent = e.message;
+    el.disabled = false;
+  }
+}
+
 const DRAW = {
   home: ['home-body', drawHome], agent: ['agent-body', drawAgent], start: ['start-body', drawStart], general: ['general-body', drawGeneral], agents: ['agents-body', drawAgents], boards: ['boards-body', drawBoards],
   board: ['board-body', drawBoard], newboard: ['newboard-body', drawNewBoard], flash: ['newboard-body', drawFlash], network: ['network-body', drawNetwork],
-  updates: ['updates-body', drawUpdates], troubleshoot: ['troubleshoot-body', drawTroubleshoot], about: ['about-body', drawAbout],
+  cloud: ['cloud-body', drawCloud], updates: ['updates-body', drawUpdates], troubleshoot: ['troubleshoot-body', drawTroubleshoot], about: ['about-body', drawAbout],
   appearance: ['appearance-body', drawAppearance],
 };
 
