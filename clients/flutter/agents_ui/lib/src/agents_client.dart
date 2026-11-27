@@ -6,6 +6,7 @@ import 'package:flutter/foundation.dart';
 
 import 'agents_config.dart';
 import 'agents_model.dart';
+import 'deck_layout.dart';
 
 /// Where the link to the agents daemon stands.
 enum AgentsLink {
@@ -126,6 +127,12 @@ abstract class AgentsSource {
   /// `GET /v1/agents/{id}/prompts` — every prompt of the session, newest
   /// first, as the card lists them behind its turn count.
   Future<List<AgentPrompted>> prompts(String agentId);
+
+  /// `GET /v1/layout?short=<the screen's shortest side in points>` — the
+  /// deck this device draws, which is kept on the Mac under its pairing
+  /// name. Null when the deck cannot be reached or has nothing to say, so
+  /// the caller keeps what it had.
+  Future<DeckLayout?> layout(int shortestSide);
 
   /// `GET /v1/cloud` — the Codex sessions on another computer that were
   /// chosen for this deck, with the host and whether it is answering.
@@ -728,13 +735,18 @@ class HttpAgentsClient implements AgentsSource {
   /// One JSON object from the API, or null when it cannot be had. An empty
   /// answer reads as "nothing yet" rather than an error: the pages that use
   /// it have something to say either way.
-  Future<Map<String, dynamic>?> _getMap(List<String> path) async {
+  Future<Map<String, dynamic>?> _getMap(
+    List<String> path, [
+    Map<String, String>? query,
+  ]) async {
     final cfg = _config;
     if (cfg == null) return null;
     try {
+      var url = cfg.endpoint(path);
+      if (query != null) url = url.replace(queryParameters: query);
       final req = await _clientFor(
         cfg,
-      ).getUrl(cfg.endpoint(path)).timeout(requestTimeout);
+      ).getUrl(url).timeout(requestTimeout);
       final res = await req.close().timeout(requestTimeout);
       final text = await _readBody(res);
       if (res.statusCode != 200) return null;
@@ -790,6 +802,15 @@ class HttpAgentsClient implements AgentsSource {
   @override
   Future<AgentsResult> openArtifact(String path) =>
       _postPath(['v1', 'artifacts', 'open'], {'path': path});
+
+  @override
+  Future<DeckLayout?> layout(int shortestSide) async {
+    final json = await _getMap(['v1', 'layout'], {'short': '$shortestSide'});
+    // An older service has no layouts and answers {}: the screen keeps what
+    // it cached rather than jumping to a default deck.
+    if (json == null || json.isEmpty) return null;
+    return DeckLayout.fromJson(json);
+  }
 
   @override
   Future<DeckCloud> cloud() async =>

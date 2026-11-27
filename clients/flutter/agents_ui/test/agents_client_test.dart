@@ -457,6 +457,10 @@ void main() {
     late Map<String, String> pem;
     late String serverFp;
     final answers = <Map<String, dynamic>>[];
+
+    /// The query of every layout request, so a test can see what the screen
+    /// told the Mac about itself.
+    final asked = <String>[];
     var answerStatus = 204;
     var rejectAll = false;
     final streams = <HttpResponse>[];
@@ -520,6 +524,17 @@ void main() {
         } else {
           res.statusCode = 409;
           res.write('{"error":"this pet isn\'t an egg ready to hatch"}');
+        }
+        return res.close();
+      }
+      if (req.uri.path == '/v1/layout') {
+        // The screen says how big it is; the Mac answers with that screen's
+        // own deck. An empty answer is a service that keeps none.
+        asked.add(req.uri.query);
+        if (req.uri.queryParameters['short'] == '0') {
+          res.write('{}');
+        } else {
+          res.write('{"form":"phone","default":[3,4],"ring":2}');
         }
         return res.close();
       }
@@ -681,6 +696,27 @@ void main() {
         expect(s.problem, 'certificate mismatch');
       },
     );
+
+    test('a screen is given the deck the Mac keeps for it', () async {
+      final c = HttpAgentsClient(loadConfig: () => (cfg(), null));
+      addTearDown(c.dispose);
+      await until(c, (s) => s.link == AgentsLink.connected);
+      final layout = await c.layout(390);
+      expect(layout, isNotNull);
+      expect(layout!.fallback, const DeckShape(3, 4));
+      expect(layout.ring, 2);
+      expect(
+        asked.last,
+        'short=390',
+        reason: 'the screen says its shortest side, so a phone and a tablet '
+            'can be told apart',
+      );
+      expect(
+        await c.layout(0),
+        isNull,
+        reason: 'a service that keeps no layouts leaves the screen as it was',
+      );
+    });
 
     test('a server from another CA is refused', () async {
       final c = HttpAgentsClient(

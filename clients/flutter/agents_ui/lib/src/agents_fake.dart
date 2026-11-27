@@ -6,6 +6,7 @@ import 'package:flutter/foundation.dart';
 import 'agents_client.dart';
 import 'agents_demo_state.dart';
 import 'agents_model.dart';
+import 'deck_layout.dart';
 import 'attention.dart';
 
 /// In-memory [AgentsSource]: the protocol fixture, with commands applied the
@@ -692,6 +693,16 @@ class FakeAgentsSource implements AgentsSource {
   Future<AgentsResult> openArtifact(String path) async {
     calls.add(('openArtifact', path, null));
     return AgentsResult.ok;
+  }
+
+  /// The deck the Mac holds for this screen; null is a service that has
+  /// none, which leaves the screen with what it cached.
+  DeckLayout? deckLayout;
+
+  @override
+  Future<DeckLayout?> layout(int shortestSide) async {
+    calls.add(('layout', '$shortestSide', null));
+    return deckLayout;
   }
 
   /// What a Mac with an SSH host set up would answer. Tests that want the
