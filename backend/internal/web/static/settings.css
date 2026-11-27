@@ -337,6 +337,11 @@ input[type="text"], input[type="password"] {
   height: 40px; width: 100%; background: var(--panel); border: 1px solid var(--edge); color: var(--ink);
   font: 500 13px var(--f-mono); padding: 0 12px; border-radius: 0;
 }
+input[type="number"].pg {
+  width: 84px; height: 40px; padding: 0 10px; border: 1px solid var(--rule); background: var(--ground);
+  color: var(--ink); font: 500 13px var(--f-mono);
+}
+input[type="number"].pg:focus-visible { border-color: var(--orange); outline: none; }
 input::placeholder { color: #8A867D; }
 input[type="text"]:focus-visible, input[type="password"]:focus-visible { border-color: var(--orange); outline: none; }
 .fields { display: flex; gap: 16px; flex-wrap: wrap; }

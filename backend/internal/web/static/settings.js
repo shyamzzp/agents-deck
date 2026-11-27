@@ -10,7 +10,7 @@ import { petSVG, heartSVG, petKind, levelAt, STAGES, STAGE_NAMES, STAGE_LEVEL, M
 
 import { buildPicker, themes, followThemeChanges } from './theme.js';
 
-const PAGES = ['home', 'agents', 'boards', 'network', 'cloud', 'general', 'appearance', 'updates', 'troubleshoot', 'about'];
+const PAGES = ['home', 'agents', 'boards', 'network', 'cloud', 'screens', 'general', 'appearance', 'updates', 'troubleshoot', 'about'];
 const SCOPES = [
   { value: 'view', text: 'Look only', icon: 'eye', title: 'Sees the deck, nothing more' },
   { value: 'act', text: 'Can answer', icon: 'reply', title: 'Sees the deck and answers agents' },
@@ -468,7 +468,7 @@ async function load(what) {
   const paths = {
     system: '/admin/v1/system', settings: '/admin/v1/settings', devices: '/admin/v1/devices',
     ports: '/admin/v1/ports', update: '/admin/v1/update', agents: '/admin/v1/agents', diag: '/admin/v1/diagnostics',
-    ssh: '/admin/v1/ssh-codex', live: '/v1/live', state: '/v1/state', projects: '/admin/v1/projects', accounts: '/v1/accounts', mcp: '/admin/v1/mcp', bt: '/admin/v1/bluetooth', btBoards: '/admin/v1/bluetooth/boards', jobList: '/admin/v1/jobs', cpu: '/admin/v1/cpu',
+    ssh: '/admin/v1/ssh-codex', screens: '/admin/v1/screens', live: '/v1/live', state: '/v1/state', projects: '/admin/v1/projects', accounts: '/v1/accounts', mcp: '/admin/v1/mcp', bt: '/admin/v1/bluetooth', btBoards: '/admin/v1/bluetooth/boards', jobList: '/admin/v1/jobs', cpu: '/admin/v1/cpu',
   };
   try {
     const r = await api('GET', paths[what]);
@@ -486,7 +486,7 @@ const loadAll = (...names) => Promise.all(names.map(load));
 function needs(page) {
   return {
     home: ['update', 'devices', 'ports', 'state'], agent: ['state'], start: ['projects', 'agents', 'state', 'live'], general: ['settings'], agents: ['agents', 'live', 'settings'],
-    boards: ['devices', 'ports', 'settings'], board: ['devices', 'ports', 'settings'], network: ['settings', 'devices'], cloud: ['ssh'],
+    boards: ['devices', 'ports', 'settings'], board: ['devices', 'ports', 'settings'], network: ['settings', 'devices'], cloud: ['ssh'], screens: ['screens', 'devices'],
     updates: ['update', 'devices'], troubleshoot: ['diag', 'system'], about: ['system', 'update', 'state'],
     newboard: ['ports', 'devices'], flash: ['devices', 'ports'],
     appearance: [],
@@ -4328,6 +4328,122 @@ function drawAppearance() {
   return buildPicker(themeList, { h, row });
 }
 
+// ---- screens: the deck each paired device draws ----------------------------------------------
+
+// What a screen may be set to. A phone is given less room than a tablet
+// because the same grid is not readable on both (internal/layout).
+const SIDE_MIN = 2;
+const sideMax = (form) => (form === 'phone' ? 7 : 8);
+const RINGS = [1, 2, 3, 4, 6, 8];
+
+/// A shape as the layout holds it: [across, down], or null for "as above".
+const pair = (v) => (Array.isArray(v) && v.length === 2 ? v : null);
+
+// One number with a minus and a plus beside it, as the phone's own settings
+// page draws it.
+function stepper(label, value, min, max, onChange) {
+  const step = (glyph, to, on) => h('button', {
+    class: 'btn sm', type: 'button', disabled: !on,
+    'aria-label': `${label} ${glyph === '+' ? 'more' : 'fewer'}`,
+    onclick: () => onChange(to),
+  }, glyph);
+  return h('span', { class: 'chips' },
+    h('span', { class: 'sub' }, label),
+    step('\u2212', value - 1, value > min),
+    h('span', { class: 'mono' }, String(value)),
+    step('+', value + 1, value < max));
+}
+
+// Across and down together, with what they come to under them.
+function shapeRow(title, meta, shape, form, onShape, onClear) {
+  const [across, down] = shape;
+  const max = sideMax(form);
+  return row(title, meta, [
+    stepper('across', across, SIDE_MIN, max, (v) => onShape([v, down])),
+    stepper('down', down, SIDE_MIN, max, (v) => onShape([across, v])),
+    h('span', { class: 'chip' }, `${across * down} tiles`),
+    onClear ? btn('As above', onClear, 'sm') : null,
+  ], { name: true, pic: ico('panel') });
+}
+
+function drawScreens() {
+  const screens = S.screens?.screens || [];
+  const paired = (S.devices?.devices || []).filter((d) => d.kind === 'network' && !d.revoked);
+  const out = [head('Screens', 'Each deck,', 'set up here')];
+  // A device that has never asked for a layout still gets a row: setting one
+  // up before the phone next connects is the whole point of this page.
+  const rows = [...screens];
+  for (const d of paired) {
+    if (!rows.some((s) => s.device === d.name)) rows.push({ device: d.name, form: '', pending: true });
+  }
+  rows.sort((a, b) => a.device.localeCompare(b.device));
+  if (!rows.length) {
+    out.push(h('div', { class: 'blk pad' },
+      h('p', { class: 'txt' }, 'No phone or tablet is paired yet.'),
+      h('p', { class: 'term inl' }, h('span', { class: 'p' }, '$ '), h('span', { class: 'w' }, 'agentctl pair <name>'))));
+    return out;
+  }
+  for (const screen of rows) {
+    const form = screen.form || 'tablet';
+    const save = (changed) => saveScreen(screen.device, { ...screen, ...changed, form });
+    const shape = pair(screen.default) || (form === 'phone' ? [3, 5] : [5, 5]);
+    const needs = pair(screen.needsYou);
+    const pages = screen.pages && typeof screen.pages === 'object' ? screen.pages : {};
+    const ring = RINGS.includes(screen.ring) ? screen.ring : 4;
+    const body = [
+      shapeRow('Every page', 'The grid each page is drawn in. A page holds as many agents as it has cells.',
+        shape, form, (v) => save({ default: v })),
+      shapeRow('The "Needs you" page', needs ? 'Its own grid' : 'As above',
+        needs || shape, form, (v) => save({ needsYou: v }), needs ? () => save({ needsYou: null }) : null),
+    ];
+    for (const key of Object.keys(pages).sort((a, b) => a - b)) {
+      const own = pair(pages[key]);
+      if (!own) continue;
+      body.push(shapeRow(`Page ${Number(key) + 1}`, 'Its own grid', own, form,
+        (v) => save({ pages: { ...pages, [key]: v } }),
+        () => { const next = { ...pages }; delete next[key]; return save({ pages: next }); }));
+    }
+    body.push(row('Give a page its own grid', 'The rest stay as above.', [
+      h('input', {
+        id: `page-${screen.device}`, type: 'number', min: 1, max: 32, placeholder: 'page',
+        class: 'pg', 'data-k': `page-${screen.device}`,
+      }),
+      btn('Add', () => {
+        const field = $(`#page-${screen.device}`);
+        const page = Number(field.value) - 1;
+        if (!Number.isInteger(page) || page < 0 || page > 31) { toast('Which page? 1 to 32.'); return; }
+        field.value = '';
+        save({ pages: { ...pages, [String(page)]: shape } });
+      }, 'sm'),
+    ], { name: true, pic: ico('plus') }));
+    body.push(row('Context gauge', 'The line around each card, which fills as its context does.',
+      RINGS.map((w) => chip(`${w}`, w === ring ? 'ok' : '', null, {
+        role: 'button', tabindex: '0', style: 'cursor:pointer',
+        onclick: () => save({ ring: w }),
+      })), { name: true, pic: ico('gauge') }));
+
+    out.push(sec(screen.device, screen.pending ? 'never connected' : `${form} \u00b7 ${shape[0]} x ${shape[1]}`,
+      null, h('div', { class: 'blk fit' }, ...body)));
+  }
+  out.push(h('p', { class: 'sub' },
+    'Set up here and read by the screen: a phone and a tablet keep their own, and neither can change it from the deck.'));
+  return out;
+}
+
+async function saveScreen(device, layout) {
+  const body = { ...layout };
+  delete body.device;
+  delete body.pending;
+  if (body.needsYou === null) delete body.needsYou;
+  try {
+    const kept = await api('POST', `/admin/v1/devices/${encodeURIComponent(device)}/layout`, body);
+    S.screens = { screens: (S.screens?.screens || []).filter((s) => s.device !== device).concat([{ ...kept, device }]) };
+    draw(true);
+  } catch (e) {
+    toast(e.message);
+  }
+}
+
 // ---- cloud: Codex sessions on another computer, over SSH --------------------------------------
 
 // The connection as a chip: the watcher says online while the helper on the
@@ -4450,7 +4566,7 @@ async function saveSSHHost(host, el, err) {
 const DRAW = {
   home: ['home-body', drawHome], agent: ['agent-body', drawAgent], start: ['start-body', drawStart], general: ['general-body', drawGeneral], agents: ['agents-body', drawAgents], boards: ['boards-body', drawBoards],
   board: ['board-body', drawBoard], newboard: ['newboard-body', drawNewBoard], flash: ['newboard-body', drawFlash], network: ['network-body', drawNetwork],
-  cloud: ['cloud-body', drawCloud], updates: ['updates-body', drawUpdates], troubleshoot: ['troubleshoot-body', drawTroubleshoot], about: ['about-body', drawAbout],
+  cloud: ['cloud-body', drawCloud], screens: ['screens-body', drawScreens], updates: ['updates-body', drawUpdates], troubleshoot: ['troubleshoot-body', drawTroubleshoot], about: ['about-body', drawAbout],
   appearance: ['appearance-body', drawAppearance],
 };
 
