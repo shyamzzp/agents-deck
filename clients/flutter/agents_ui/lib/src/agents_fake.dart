@@ -712,10 +712,13 @@ class FakeAgentsSource implements AgentsSource {
     );
   }
 
+  /// What a send answers; the default is that it went.
+  AgentsResult cloudResult = AgentsResult.ok;
+
   @override
   Future<AgentsResult> sendCloud(String sessionId, String text) async {
     calls.add(('sendCloud', sessionId, {'text': text}));
-    return AgentsResult.ok;
+    return cloudResult;
   }
 
   @override
