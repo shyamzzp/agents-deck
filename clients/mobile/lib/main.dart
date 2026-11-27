@@ -549,6 +549,10 @@ class _DeckAppState extends State<DeckApp> {
                       kind: _layout.artifactKind,
                       onKind: _setArtifactKind,
                     ),
+                    // Past what the agents made: what is running on the
+                    // computer the Mac watches over SSH. The host and which
+                    // sessions belong here are chosen on the Mac.
+                    CloudPage(source: s),
                   ],
                   leadingPage: ConfigPage(
                     layout: _layout,

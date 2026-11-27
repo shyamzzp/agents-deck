@@ -41,6 +41,42 @@ void main() {
     );
   });
 
+  // The two pages past the deck's own, which the menu bar window has to draw
+  // at its fixed 720 rather than at the window's size.
+  for (final (name, golden) in [
+    ('artifacts', 'menubar-artifacts'),
+    ('cloud', 'menubar-cloud'),
+  ]) {
+    testWidgets('$golden at menu bar size', skip: !autoUpdateGoldenFiles, (
+      tester,
+    ) async {
+      tester.view.physicalSize = const Size(880, 880);
+      tester.view.devicePixelRatio = 2;
+      addTearDown(tester.view.reset);
+      await tester.pumpWidget(
+        MenuBarDeck(
+          source: FakeAgentsSource.demo(),
+          visible: ValueNotifier(true),
+        ),
+      );
+      await tester.pump();
+      // Page right until the one named is on screen: the deck's own pages
+      // come first, then these.
+      for (var i = 0; i < 6 && find.text(name).evaluate().isEmpty; i++) {
+        await tester.drag(
+          find.byKey(const Key('agents-pages')),
+          const Offset(-600, 0),
+        );
+        await tester.pumpAndSettle();
+      }
+      expect(find.text(name), findsOneWidget);
+      await expectLater(
+        find.byType(MenuBarDeck),
+        matchesGoldenFile('goldens/$golden.png'),
+      );
+    });
+  }
+
   for (final (title, golden) in [
     ('checkout-api', 'menubar-card'),
     ('infra-network', 'menubar-permission'),

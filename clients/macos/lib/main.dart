@@ -139,6 +139,16 @@ class MenuBarDeck extends StatelessWidget {
 
   static const design = 720.0;
 
+  /// What the agents made: a long list, so the page is drawn finer than the
+  /// deck's own 4 x 4. Six across is as fine as the menu bar's window goes
+  /// while a name under a tile stays readable.
+  static const _madeShape = DeckShape(6, 6);
+
+  /// Sessions on another computer: a handful at most, since each one was
+  /// chosen by hand. Drawn at the deck's own size rather than scattered
+  /// across a grid built for dozens.
+  static const _cloudShape = DeckShape(4, 4);
+
   @override
   Widget build(BuildContext context) {
     final service = this.service;
@@ -217,6 +227,16 @@ class MenuBarDeck extends StatelessWidget {
                       visible: visible,
                       backButton: true, // no edge swipe here
                       menuBar: true,
+                      // Past the deck's own pages: what the agents made, and
+                      // the sessions on the computer this Mac watches over
+                      // SSH. Both take an explicit shape: the deck is laid
+                      // out at a fixed 720 inside a FittedBox, so a page that
+                      // reads MediaQuery would size itself by the window the
+                      // menu bar opened rather than by what it is drawn in.
+                      trailingPages: [
+                        ArtifactsPage(source: source, shape: _madeShape),
+                        CloudPage(source: source, shape: _cloudShape),
+                      ],
                       pairingCard: (problem) => NotRunningCard(
                         status: service?.status.value,
                         onStart: service?.start,
