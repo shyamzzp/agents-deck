@@ -204,6 +204,9 @@ func (a *Admin) Handler() http.Handler {
 	mux.HandleFunc("POST /admin/v1/projects/{name}/{action}", a.projectAction)
 	mux.HandleFunc("GET /admin/v1/projects/{name}/today", a.projectToday)
 
+	mux.HandleFunc("GET /admin/v1/screens", a.screens)
+	mux.HandleFunc("GET /admin/v1/devices/{name}/layout", a.deviceLayoutHandler)
+	mux.HandleFunc("POST /admin/v1/devices/{name}/layout", a.deviceLayoutHandler)
 	mux.HandleFunc("GET /admin/v1/devices", a.listDevices)
 	mux.HandleFunc("POST /admin/v1/devices/{id}/{action}", a.deviceAction)
 	mux.HandleFunc("POST /admin/v1/devices/{id}/firmware-file", a.firmwareFile)

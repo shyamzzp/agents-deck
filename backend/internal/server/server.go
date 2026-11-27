@@ -17,6 +17,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -25,6 +26,7 @@ import (
 	"github.com/shyamzzp/agents-deck/backend/internal/devices"
 	"github.com/shyamzzp/agents-deck/backend/internal/groups"
 	"github.com/shyamzzp/agents-deck/backend/internal/hats"
+	"github.com/shyamzzp/agents-deck/backend/internal/layout"
 	"github.com/shyamzzp/agents-deck/backend/internal/model"
 	"github.com/shyamzzp/agents-deck/backend/internal/pets"
 	"github.com/shyamzzp/agents-deck/backend/internal/pki"
@@ -214,11 +216,18 @@ type Server struct {
 	// so a phone can say "not set up" instead of "this service is too old".
 	Cloud     func() model.Cloud
 	CloudSend func(ctx context.Context, id, text string) (int, error)
-	logins    loginCodes
-	apiOnce   sync.Once
-	held      stash    // the magic trick: what the receiver holds (stash.go)
-	queue     delivery // typing queued prompts in (queue.go)
-	apiMux    *http.ServeMux
+
+	// Layout is the deck a device draws: its grid, ring, page names and the
+	// rest, kept on this computer under the device's pairing name. The
+	// device says which kind of screen it is so a phone and a tablet can
+	// differ; nil leaves /v1/layout empty and the screen falls back to what
+	// it drew last.
+	Layout  func(device, form string) map[string]any
+	logins  loginCodes
+	apiOnce sync.Once
+	held    stash    // the magic trick: what the receiver holds (stash.go)
+	queue   delivery // typing queued prompts in (queue.go)
+	apiMux  *http.ServeMux
 }
 
 // sharedAPI is one API mux for in-process callers (Dispatch).
@@ -350,6 +359,25 @@ func (s *Server) api() *http.ServeMux {
 			return
 		}
 		w.WriteHeader(http.StatusNoContent)
+	})
+	mux.HandleFunc("GET /v1/layout", func(w http.ResponseWriter, r *http.Request) {
+		if s.Layout == nil {
+			writeJSON(w, http.StatusOK, map[string]any{})
+			return
+		}
+		// A screen says what it is by its shortest side in points, the same
+		// line the deck itself draws between a phone and a tablet. The
+		// caller is whoever's certificate opened the connection; on the
+		// socket there is none, which is the Mac asking for itself.
+		form := layout.FormFor(atoi(r.URL.Query().Get("short")))
+		if r.URL.Query().Get("short") == "" {
+			form = ""
+		}
+		device := ""
+		if d, ok := s.deviceOf(r); ok {
+			device = d.Name
+		}
+		writeJSON(w, http.StatusOK, s.Layout(device, form))
 	})
 	mux.HandleFunc("GET /v1/cloud", func(w http.ResponseWriter, r *http.Request) {
 		if s.Cloud == nil {
@@ -999,4 +1027,13 @@ func writeJSON(w http.ResponseWriter, code int, v any) {
 
 func writeErr(w http.ResponseWriter, code int, msg string) {
 	writeJSON(w, code, map[string]string{"error": msg})
+}
+
+// atoi is a query value as a number, 0 when it is not one.
+func atoi(s string) int {
+	n, err := strconv.Atoi(s)
+	if err != nil {
+		return 0
+	}
+	return n
 }

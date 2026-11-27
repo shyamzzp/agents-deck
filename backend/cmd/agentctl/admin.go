@@ -61,6 +61,8 @@ func wireAdmin(a *admin.Admin, srv *server.Server, hub *link.Hub, links *link.Ma
 	// The phones read the chosen remote sessions and send to them over /v1;
 	// the watcher and the choosing both live in the management API.
 	srv.Cloud, srv.CloudSend = a.CloudState, a.SendToCloud
+	// Each screen's own deck, kept here and read by the screen that draws it.
+	srv.Layout = a.DeviceLayout
 	a.PairInfo = func() (string, string) {
 		if srv.CA == nil {
 			return "", ""
