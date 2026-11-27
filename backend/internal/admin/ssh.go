@@ -4,12 +4,14 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"runtime"
 	"slices"
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 
 	"github.com/shyamzzp/agents-deck/backend/internal/deskterm"
 	"github.com/shyamzzp/agents-deck/backend/internal/hats"
@@ -227,4 +229,52 @@ func (a *Admin) sshAttach(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, 200, map[string]bool{"opened": true})
+}
+
+// CloudState is the chosen remote sessions as a paired device may see them.
+// Reading it also starts the watcher, which is what keeps a phone opening
+// the page from waiting on somebody opening Settings first.
+func (a *Admin) CloudState() model.Cloud {
+	a.ssh.mu.Lock()
+	defer a.ssh.mu.Unlock()
+	state := a.sshSnapshot(nil)
+	out := model.Cloud{
+		Configured: state.Host != "",
+		Host:       state.Host,
+		Connection: state.Connection,
+		LastSeen:   state.LastSeen,
+		Sessions:   []model.Agent{},
+	}
+	for _, session := range state.Sessions {
+		if slices.Contains(state.Pinned, session.ID) {
+			out.Sessions = append(out.Sessions, session)
+		}
+	}
+	return out
+}
+
+// SendToCloud puts text on a chosen session's Codex queue. A device may ask
+// for this, so the session has to be one chosen on this computer and one the
+// host is still reporting; the local dashboard's own send (message) is looser
+// on purpose, since whoever is signed in there can see every session anyway.
+func (a *Admin) SendToCloud(ctx context.Context, id, text string) (int, error) {
+	if strings.TrimSpace(text) == "" || len(text) > 8192 || strings.IndexFunc(text, unicode.IsControl) >= 0 {
+		return http.StatusBadRequest, errors.New("send a single line of up to 8192 bytes")
+	}
+	a.ssh.mu.Lock()
+	state := a.sshSnapshot(nil)
+	a.ssh.mu.Unlock()
+	reported := slices.ContainsFunc(state.Sessions, func(s model.Agent) bool { return s.ID == id })
+	if !deskterm.ValidID(id) || !reported || !slices.Contains(state.Pinned, id) || state.Connection != "online" {
+		return http.StatusConflict, errors.New("choose this session on the Mac and wait for the host to answer")
+	}
+	cmd, err := sshdeck.Command(ctx, state.Host, "queue", id)
+	if err != nil {
+		return http.StatusBadRequest, err
+	}
+	cmd.Stdin = strings.NewReader(text)
+	if err := cmd.Run(); err != nil {
+		return http.StatusBadGateway, errors.New("the host did not confirm delivery: check the session before sending again")
+	}
+	return http.StatusNoContent, nil
 }

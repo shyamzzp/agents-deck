@@ -6,6 +6,7 @@
 package server
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -205,12 +206,19 @@ type Server struct {
 	// Admin serves the management API, /admin/v1 (internal/admin): on the
 	// unix socket and on the loopback dashboard behind its session, never on
 	// the network listener. nil: not served.
-	Admin   http.Handler
-	logins  loginCodes
-	apiOnce sync.Once
-	held    stash    // the magic trick: what the receiver holds (stash.go)
-	queue   delivery // typing queued prompts in (queue.go)
-	apiMux  *http.ServeMux
+	Admin http.Handler
+
+	// Cloud is what this computer watches over SSH on another one, as a
+	// device may see it, and CloudSend puts a line on one of those
+	// sessions' queues. Both nil leaves /v1/cloud empty rather than absent,
+	// so a phone can say "not set up" instead of "this service is too old".
+	Cloud     func() model.Cloud
+	CloudSend func(ctx context.Context, id, text string) (int, error)
+	logins    loginCodes
+	apiOnce   sync.Once
+	held      stash    // the magic trick: what the receiver holds (stash.go)
+	queue     delivery // typing queued prompts in (queue.go)
+	apiMux    *http.ServeMux
 }
 
 // sharedAPI is one API mux for in-process callers (Dispatch).
@@ -342,6 +350,35 @@ func (s *Server) api() *http.ServeMux {
 			return
 		}
 		w.WriteHeader(http.StatusNoContent)
+	})
+	mux.HandleFunc("GET /v1/cloud", func(w http.ResponseWriter, r *http.Request) {
+		if s.Cloud == nil {
+			writeJSON(w, http.StatusOK, model.Cloud{Sessions: []model.Agent{}})
+			return
+		}
+		writeJSON(w, http.StatusOK, s.Cloud())
+	})
+	mux.HandleFunc("POST /v1/cloud/{id}/prompt", func(w http.ResponseWriter, r *http.Request) {
+		if s.CloudSend == nil {
+			writeErr(w, http.StatusNotImplemented, "no SSH host is set up on this computer")
+			return
+		}
+		var body struct {
+			Text string `json:"text"`
+		}
+		if json.NewDecoder(io.LimitReader(r.Body, 16<<10)).Decode(&body) != nil {
+			writeErr(w, http.StatusBadRequest, `body must be {"text": "…"}`)
+			return
+		}
+		// A queue goes over SSH to another computer, which can be slow.
+		ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
+		defer cancel()
+		code, err := s.CloudSend(ctx, r.PathValue("id"), body.Text)
+		if err != nil {
+			writeErr(w, code, err.Error())
+			return
+		}
+		w.WriteHeader(code)
 	})
 	mux.HandleFunc("GET /v1/agents/{id}/tasks", s.getTasks)
 	mux.HandleFunc("POST /v1/agents/{id}/tasks", s.addTask)
