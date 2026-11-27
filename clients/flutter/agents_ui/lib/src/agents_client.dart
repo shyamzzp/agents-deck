@@ -127,6 +127,14 @@ abstract class AgentsSource {
   /// first, as the card lists them behind its turn count.
   Future<List<AgentPrompted>> prompts(String agentId);
 
+  /// `GET /v1/cloud` — the Codex sessions on another computer that were
+  /// chosen for this deck, with the host and whether it is answering.
+  Future<DeckCloud> cloud();
+
+  /// `POST /v1/cloud/{id}/prompt {"text"}` — puts a line on a chosen remote
+  /// session's queue. Only a session chosen on the Mac can be sent to.
+  Future<AgentsResult> sendCloud(String sessionId, String text);
+
   /// `GET /v1/artifacts` — what the agents made that a browser can open,
   /// newest first.
   Future<List<AgentArtifact>> artifacts();
@@ -717,6 +725,26 @@ class HttpAgentsClient implements AgentsSource {
 
   /// `GET` [path] and the list under [field] of its JSON object; empty on
   /// any failure.
+  /// One JSON object from the API, or null when it cannot be had. An empty
+  /// answer reads as "nothing yet" rather than an error: the pages that use
+  /// it have something to say either way.
+  Future<Map<String, dynamic>?> _getMap(List<String> path) async {
+    final cfg = _config;
+    if (cfg == null) return null;
+    try {
+      final req = await _clientFor(
+        cfg,
+      ).getUrl(cfg.endpoint(path)).timeout(requestTimeout);
+      final res = await req.close().timeout(requestTimeout);
+      final text = await _readBody(res);
+      if (res.statusCode != 200) return null;
+      final j = jsonDecode(text);
+      return j is Map<String, dynamic> ? j : null;
+    } catch (_) {
+      return null;
+    }
+  }
+
   Future<List<Map<String, dynamic>>> _getList(
     List<String> path,
     String field,
@@ -762,6 +790,20 @@ class HttpAgentsClient implements AgentsSource {
   @override
   Future<AgentsResult> openArtifact(String path) =>
       _postPath(['v1', 'artifacts', 'open'], {'path': path});
+
+  @override
+  Future<DeckCloud> cloud() async =>
+      DeckCloud.fromJson(await _getMap(['v1', 'cloud']));
+
+  // A queue travels over SSH to another computer and back, which takes longer
+  // than anything else the deck sends, so it waits as a handoff does.
+  @override
+  Future<AgentsResult> sendCloud(String sessionId, String text) => _postPath([
+    'v1',
+    'cloud',
+    sessionId,
+    'prompt',
+  ], {'text': text}, false, handoffTimeout);
 
   @override
   Future<AgentsResult> addTask(

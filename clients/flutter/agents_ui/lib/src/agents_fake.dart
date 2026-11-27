@@ -694,6 +694,30 @@ class FakeAgentsSource implements AgentsSource {
     return AgentsResult.ok;
   }
 
+  /// What a Mac with an SSH host set up would answer. Tests that want the
+  /// page without a host, or with the host down, set [cloudState] instead.
+  DeckCloud? cloudState;
+
+  @override
+  Future<DeckCloud> cloud() async {
+    calls.add(('cloud', '', null));
+    if (cloudState case final set?) return set;
+    final state = _snapshot.value.state;
+    return DeckCloud(
+      configured: true,
+      host: 'codebox',
+      connection: 'online',
+      lastSeen: DateTime.now(),
+      sessions: state == null ? const [] : state.agents.take(3).toList(),
+    );
+  }
+
+  @override
+  Future<AgentsResult> sendCloud(String sessionId, String text) async {
+    calls.add(('sendCloud', sessionId, {'text': text}));
+    return AgentsResult.ok;
+  }
+
   @override
   Future<AgentsResult> move(String agentId, int slot) async {
     calls.add(('move', agentId, {'slot': slot}));
