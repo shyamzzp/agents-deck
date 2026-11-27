@@ -670,17 +670,19 @@ func (s *Server) events(w http.ResponseWriter, r *http.Request) {
 	ch, unsub := s.Store.Subscribe()
 	defer unsub()
 	rc := http.NewResponseController(w)
+	writeErr := ""
 	send := func() bool {
 		b, _ := json.Marshal(s.View(s.Store.Snapshot(), callerOf(r)))
 		_ = rc.SetWriteDeadline(time.Now().Add(10 * time.Second))
 		if _, err := fmt.Fprintf(w, "event: state\ndata: %s\n\n", b); err != nil {
+			writeErr = fmt.Sprintf("%v, %d bytes", err, len(b))
 			return false
 		}
 		fl.Flush()
 		return true
 	}
 	if !send() {
-		ending = "the first state could not be written"
+		ending = "the first state could not be written: " + writeErr
 		return
 	}
 	ping := time.NewTicker(15 * time.Second)
@@ -696,7 +698,7 @@ func (s *Server) events(w http.ResponseWriter, r *http.Request) {
 			default:
 			}
 			if !send() {
-				ending = "a state could not be written"
+				ending = "a state could not be written: " + writeErr
 				return
 			}
 		case <-ping.C:
