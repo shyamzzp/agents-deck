@@ -562,7 +562,10 @@ class _AgentsAppState extends State<AgentsApp> {
         lines: [if (snap.problem != null) snap.problem!],
       );
     }
-    final offline = snap.link != AgentsLink.connected;
+    // Reconnecting is not worth saying: the client is already picking the
+    // stream back up, the fleet on screen is seconds old, and a chip every
+    // time a connection blinks is noise rather than news.
+    final offline = snap.link == AgentsLink.offline;
     final Widget content;
     if (state.agents.isEmpty) {
       content = const _Notice(

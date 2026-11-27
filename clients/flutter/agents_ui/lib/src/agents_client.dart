@@ -18,8 +18,14 @@ enum AgentsLink {
   /// Event stream up; [AgentsSnapshot.state] is live.
   connected,
 
-  /// Lost or refused; retrying with backoff. The last state (if any) is
-  /// kept so the grid can show it dimmed.
+  /// The stream dropped and is being picked up again, quietly. A reconnect
+  /// takes a second or two and says nothing about the fleet, so the deck
+  /// keeps drawing the last state as though nothing happened. Becomes
+  /// [offline] when the outage outlasts [HttpAgentsClient.offlineAfter].
+  reconnecting,
+
+  /// Lost or refused for long enough to be worth saying. The last state (if
+  /// any) is kept so the grid can show it dimmed.
   offline,
 }
 
@@ -341,6 +347,7 @@ class HttpAgentsClient implements AgentsSource {
     this.requestTimeout = const Duration(seconds: 5),
     this.handoffTimeout = const Duration(seconds: 20),
     this.unconfiguredPoll = const Duration(seconds: 5),
+    this.offlineAfter = const Duration(seconds: 20),
     Backoff? backoff,
   }) : _loadConfig = loadConfig ?? AgentsConfig.load,
        _backoff = backoff ?? Backoff() {
@@ -354,6 +361,11 @@ class HttpAgentsClient implements AgentsSource {
   /// Handoff stops the agent and waits for it to exit before answering.
   final Duration handoffTimeout;
   final Duration unconfiguredPoll;
+
+  /// How long the link may be down before the deck says so. Under this, a
+  /// drop is a reconnect the UI stays quiet about; over it, the deck dims
+  /// and the chip appears.
+  final Duration offlineAfter;
   final Backoff _backoff;
 
   final _snapshot = ValueNotifier(
@@ -372,10 +384,22 @@ class HttpAgentsClient implements AgentsSource {
   /// certificate whose fingerprint isn't the paired one.
   bool _pinMismatch = false;
 
+  /// This attempt failed for a reason retrying cannot mend: the wrong
+  /// certificate, or a device the daemon doesn't know. Said at once rather
+  /// than after the grace period, since waiting only hides it.
+  bool _fatal = false;
+
   StreamSubscription<String>? _sub;
   Completer<void>? _streamDone;
   Timer? _sleepTimer;
   Completer<void>? _sleeping;
+
+  /// When the link went down, cleared by the next state that arrives. The
+  /// deck is told only once the outage reaches [offlineAfter], which this
+  /// timer waits out: the retry loop may be asleep for up to 10 s, and an
+  /// outage should be announced on time rather than at the next attempt.
+  DateTime? _downSince;
+  Timer? _offlineTimer;
 
   void _set(AgentsSnapshot s) {
     if (!_closed) _snapshot.value = s;
@@ -448,20 +472,54 @@ class HttpAgentsClient implements AgentsSource {
         problem = _describe(e);
       }
       if (_closed) break;
-      // Keep the last fleet (the grid dims it) and say why we're retrying.
-      _set(
-        AgentsSnapshot(
-          link: AgentsLink.offline,
-          state: _snapshot.value.state,
-          problem: problem,
-        ),
-      );
+      _down(problem);
       await _sleep(_backoff.next());
     }
   }
 
+  /// The stream dropped or was refused. The last fleet stays on screen
+  /// either way; what changes is whether the deck is told. A reconnect
+  /// lands within a second or two, so for the first [offlineAfter] the link
+  /// is [AgentsLink.reconnecting] and the UI says nothing. A problem that
+  /// retrying cannot mend (the wrong certificate, an unpaired device) is
+  /// worth saying at once, so it skips the wait.
+  void _down(String problem) {
+    final now = DateTime.now();
+    final since = _downSince ??= now;
+    final left = offlineAfter - now.difference(since);
+    _offlineTimer?.cancel();
+    _offlineTimer = null;
+    if (_fatal || _pinMismatch || left <= Duration.zero) {
+      _set(_downSnapshot(AgentsLink.offline, problem));
+      return;
+    }
+    _set(_downSnapshot(AgentsLink.reconnecting, problem));
+    _offlineTimer = Timer(left, () {
+      if (_closed || _downSince == null) return;
+      _set(_downSnapshot(AgentsLink.offline, _snapshot.value.problem));
+    });
+  }
+
+  AgentsSnapshot _downSnapshot(AgentsLink link, String? problem) =>
+      AgentsSnapshot(
+        link: link,
+        state: _snapshot.value.state,
+        problem: problem,
+      );
+
+  /// State arrived: the link is whole again, and the next drop starts its
+  /// own grace period rather than inheriting this one.
+  void _up(AgentsState state) {
+    _downSince = null;
+    _offlineTimer?.cancel();
+    _offlineTimer = null;
+    _backoff.reset();
+    _set(AgentsSnapshot(link: AgentsLink.connected, state: state));
+  }
+
   Future<void> _stream(AgentsConfig cfg) async {
     _pinMismatch = false;
+    _fatal = false;
     final client = _clientFor(cfg);
     final req = await client
         .getUrl(cfg.endpoint(const ['v1', 'events']))
@@ -472,6 +530,7 @@ class HttpAgentsClient implements AgentsSource {
     final res = await req.close().timeout(requestTimeout);
     if (res.statusCode != 200) {
       final body = await _readBody(res);
+      _fatal = res.statusCode == 401 || res.statusCode == 403;
       throw _Problem(_httpProblem(res.statusCode, body));
     }
     final parser = SseParser();
@@ -495,9 +554,7 @@ class HttpAgentsClient implements AgentsSource {
             for (final ev in parser.add(chunk)) {
               if (ev.event != 'state') continue;
               try {
-                final state = AgentsState.fromJson(jsonDecode(ev.data));
-                _backoff.reset();
-                _set(AgentsSnapshot(link: AgentsLink.connected, state: state));
+                _up(AgentsState.fromJson(jsonDecode(ev.data)));
               } catch (_) {
                 // A malformed frame is skipped; the next one replaces it anyway.
               }
@@ -840,6 +897,7 @@ class HttpAgentsClient implements AgentsSource {
   void dispose() {
     _closed = true;
     _sleepTimer?.cancel();
+    _offlineTimer?.cancel();
     if (_sleeping case final c? when !c.isCompleted) c.complete();
     if (_streamDone case final d? when !d.isCompleted) d.complete();
     unawaited(_sub?.cancel());

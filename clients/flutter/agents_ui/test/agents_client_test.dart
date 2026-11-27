@@ -697,6 +697,10 @@ void main() {
     test('a device certificate from another CA never gets in', () async {
       final c = HttpAgentsClient(
         loadConfig: () => (cfg(device: 'stranger'), null),
+        // The daemon drops the connection during the handshake, which from
+        // here is indistinguishable from a blip, so the grace would hold the
+        // link at reconnecting. This test is about the refusal, not the wait.
+        offlineAfter: Duration.zero,
         backoff: Backoff(initial: const Duration(milliseconds: 50)),
       );
       addTearDown(c.dispose);
@@ -733,6 +737,7 @@ void main() {
         final c = HttpAgentsClient(
           loadConfig: () => (cfg(), null),
           silenceTimeout: const Duration(milliseconds: 300),
+          offlineAfter: const Duration(milliseconds: 100),
           backoff: Backoff(initial: const Duration(seconds: 5)),
         );
         addTearDown(c.dispose);
@@ -746,6 +751,45 @@ void main() {
         );
       },
     );
+
+    test('a blip reads as reconnecting, and only then as offline', () async {
+      final c = HttpAgentsClient(
+        loadConfig: () => (cfg(), null),
+        silenceTimeout: const Duration(milliseconds: 200),
+        offlineAfter: const Duration(seconds: 3),
+        backoff: Backoff(initial: const Duration(seconds: 5)),
+      );
+      addTearDown(c.dispose);
+      await until(c, (s) => s.link == AgentsLink.connected);
+      final s = await until(c, (s) => s.link == AgentsLink.reconnecting);
+      expect(
+        s.state!.agents,
+        hasLength(11),
+        reason: 'a reconnect says nothing about the fleet, so it stays',
+      );
+      expect(
+        c.snapshot.value.link,
+        AgentsLink.reconnecting,
+        reason: 'still inside the grace period',
+      );
+      // The retry loop sleeps for 5 s here, so reaching offline at all is the
+      // grace timer firing rather than the next attempt failing.
+      final late = await until(c, (x) => x.link == AgentsLink.offline);
+      expect(late.state!.agents, hasLength(11));
+    });
+
+    test('an unpaired device is offline at once, grace or not', () async {
+      rejectAll = true;
+      addTearDown(() => rejectAll = false);
+      final c = HttpAgentsClient(
+        loadConfig: () => (cfg(), null),
+        offlineAfter: const Duration(minutes: 5),
+        backoff: Backoff(initial: const Duration(milliseconds: 50)),
+      );
+      addTearDown(c.dispose);
+      final s = await until(c, (x) => x.link == AgentsLink.offline);
+      expect(s.problem, startsWith('not paired'));
+    });
 
     test('no pairing values: unconfigured, then picks them up', () async {
       AgentsConfig? current;

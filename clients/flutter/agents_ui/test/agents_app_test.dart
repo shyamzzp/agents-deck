@@ -881,6 +881,24 @@ void main() {
     expect(find.text('connecting'), findsOneWidget);
   });
 
+  testWidgets('reconnecting: the deck carries on, no chip', (tester) async {
+    final source = FakeAgentsSource.demo()
+      ..setLink(AgentsLink.reconnecting, problem: 'connection closed');
+    await _pumpApp(tester, source);
+    expect(find.byType(AgentTile), findsNWidgets(11));
+    expect(
+      find.byKey(const Key('agents-offline')),
+      findsNothing,
+      reason: 'a reconnect takes a second or two and is not news',
+    );
+    expect(find.textContaining('offline'), findsNothing);
+    final dimmed = tester
+        .widgetList<Opacity>(find.byType(Opacity))
+        .where((o) => o.opacity < 1);
+    expect(dimmed, isEmpty, reason: 'the fleet is not dimmed while retrying');
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('connected with no agents: friendly empty state', (tester) async {
     final source = FakeAgentsSource.fromState({
       'server': {'name': 'workstation', 'version': '0.1.0'},
