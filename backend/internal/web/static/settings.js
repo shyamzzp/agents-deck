@@ -4318,6 +4318,19 @@ function drawAbout() {
 // Appearance: the themes are a static file, not service state, so they are
 // fetched once and the page redrawn when they land.
 let themeList = null, themeErr = null;
+
+// The scheme names for a screen's picker. The Appearance page's picker is
+// about this browser's own colours; a screen's belongs to the screen.
+let screenThemes = null;
+function themeNames() {
+  if (!screenThemes) {
+    themes().then((all) => {
+      screenThemes = all.map((t) => t.name).sort((a, b) => a.localeCompare(b));
+      if (S.page === 'screens') draw();
+    }).catch(() => { screenThemes = []; });
+  }
+  return screenThemes;
+}
 function drawAppearance() {
   if (themeErr) return errorBox(`Themes could not be loaded: ${themeErr.message}`, () => { themeErr = null; draw(); });
   if (!themeList) {
@@ -4422,12 +4435,68 @@ function drawScreens() {
         onclick: () => save({ ring: w }),
       })), { name: true, pic: ico('gauge') }));
 
+    const names = themeNames();
+    const theme = screen.theme || STOCK_THEME;
+    body.push(row('Colours', 'The deck in an iTerm2 colour scheme. This screen only.', [
+      names === null
+        ? h('span', { class: 'sub' }, 'loading schemes…')
+        : h('select', {
+          class: 'pick', 'aria-label': `colours for ${screen.device}`, 'data-k': `theme-${screen.device}`,
+          onchange: (e) => save({ theme: e.currentTarget.value === STOCK_THEME ? '' : e.currentTarget.value }),
+        }, [
+          STOCK_THEME,
+          // A name saved by hand that no scheme answers to still shows, so
+          // changing something else does not quietly repaint the screen.
+          ...(theme !== STOCK_THEME && !names.includes(theme) ? [theme] : []),
+          ...names.filter((n) => n !== STOCK_THEME),
+        ].map((n) => h('option', { value: n, text: n, selected: n === theme }))),
+    ], { name: true, pic: ico('magic') }));
+
+    const haptics = screen.haptics && typeof screen.haptics === 'object' ? screen.haptics : { on: true };
+    body.push(row('Haptics', 'What the deck feels like under a thumb. A tablet has nothing to buzz with and stays quiet whatever this says.',
+      [toggle(`Haptics on ${screen.device}`, haptics.on !== false,
+        (on) => save({ haptics: { ...haptics, on } }))],
+      { name: true, pic: ico('power') }));
+
+    const titles = screen.titles && typeof screen.titles === 'object' ? screen.titles : {};
+    for (const key of Object.keys(titles).sort((a, b) => a - b)) {
+      body.push(row(Number(key) === -1 ? 'The "Needs you" page' : `Page ${Number(key) + 1}`, `Called "${titles[key]}"`, [
+        btn('Rename', () => renamePage(screen.device, { ...screen, form }, key, titles), 'sm'),
+        btn('Unname', () => { const next = { ...titles }; delete next[key]; return save({ titles: next }); }, 'sm'),
+      ], { name: true, pic: ico('reply') }));
+    }
+    body.push(row('Name a page', 'What the footer calls it on that screen.', [
+      h('input', { id: `name-page-${screen.device}`, type: 'number', min: 1, max: 32, placeholder: 'page', class: 'pg' }),
+      h('input', { id: `name-text-${screen.device}`, type: 'text', placeholder: 'its name', class: 'pgname' }),
+      btn('Name it', () => {
+        const page = Number($(`#name-page-${screen.device}`).value) - 1;
+        const name = $(`#name-text-${screen.device}`).value.trim();
+        if (!Number.isInteger(page) || page < 0 || page > 31) { toast('Which page? 1 to 32.'); return; }
+        if (!name) { toast('Give it a name.'); return; }
+        $(`#name-page-${screen.device}`).value = '';
+        $(`#name-text-${screen.device}`).value = '';
+        save({ titles: { ...titles, [String(page)]: name } });
+      }, 'sm'),
+    ], { name: true, pic: ico('plus') }));
+
     out.push(sec(screen.device, screen.pending ? 'never connected' : `${form} \u00b7 ${shape[0]} x ${shape[1]}`,
       null, h('div', { class: 'blk fit' }, ...body)));
   }
   out.push(h('p', { class: 'sub' },
     'Set up here and read by the screen: a phone and a tablet keep their own, and neither can change it from the deck.'));
   return out;
+}
+
+const STOCK_THEME = 'agents deck';
+
+// Renaming is a prompt rather than a field in the row: a row of inputs that
+// save as you type fights the four second redraw.
+function renamePage(device, screen, key, titles) {
+  const name = prompt(`What should page ${Number(key) + 1} be called?`, titles[key]);
+  if (name === null) return;
+  const next = { ...titles };
+  if (name.trim()) next[key] = name.trim(); else delete next[key];
+  return saveScreen(device, { ...screen, titles: next });
 }
 
 async function saveScreen(device, layout) {

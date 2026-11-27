@@ -342,6 +342,9 @@ input[type="number"].pg {
   color: var(--ink); font: 500 13px var(--f-mono);
 }
 input[type="number"].pg:focus-visible { border-color: var(--orange); outline: none; }
+input[type="text"].pgname {
+  width: 180px; height: 40px; padding: 0 10px; border: 1px solid var(--rule); background: var(--ground); color: var(--ink);
+}
 input::placeholder { color: #8A867D; }
 input[type="text"]:focus-visible, input[type="password"]:focus-visible { border-color: var(--orange); outline: none; }
 .fields { display: flex; gap: 16px; flex-wrap: wrap; }
