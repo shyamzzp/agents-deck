@@ -522,6 +522,18 @@ class HttpAgentsClient implements AgentsSource {
         problem: problem,
       );
 
+  /// Wakes the link up now rather than at the next retry. A phone that has
+  /// been in a pocket comes back to a socket the system suspended and the
+  /// far end has already given up on: nothing arrives on it, and without
+  /// this the screen waits out the silence watchdog before trying again.
+  void nudge() {
+    if (_closed) return;
+    _backoff.reset();
+    _sleepTimer?.cancel();
+    if (_sleeping case final c? when !c.isCompleted) c.complete();
+    if (_streamDone case final d? when !d.isCompleted) d.complete();
+  }
+
   /// State arrived: the link is whole again, and the next drop starts its
   /// own grace period rather than inheriting this one.
   void _up(AgentsState state) {

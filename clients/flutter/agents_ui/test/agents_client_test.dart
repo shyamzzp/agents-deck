@@ -697,6 +697,22 @@ void main() {
       },
     );
 
+    test('a nudge retries at once instead of waiting out the backoff', () async {
+      final c = HttpAgentsClient(
+        loadConfig: () => (cfg(), null),
+        silenceTimeout: const Duration(milliseconds: 200),
+        offlineAfter: const Duration(milliseconds: 100),
+        // Without the nudge this test would wait half a minute.
+        backoff: Backoff(initial: const Duration(seconds: 30)),
+      );
+      addTearDown(c.dispose);
+      await until(c, (s) => s.link == AgentsLink.connected);
+      final s = await until(c, (x) => x.link == AgentsLink.offline);
+      expect(s.problem, 'stream went silent');
+      c.nudge();
+      await until(c, (x) => x.link == AgentsLink.connected);
+    });
+
     test('a screen is given the deck the Mac keeps for it', () async {
       final c = HttpAgentsClient(loadConfig: () => (cfg(), null));
       addTearDown(c.dispose);

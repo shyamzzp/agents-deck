@@ -101,6 +101,10 @@ class _DeckAppState extends State<DeckApp> {
   /// it comes out of one.
   AppLifecycleListener? _life;
 
+  /// The same object as [_source], kept typed so the link can be woken on
+  /// resume (the interface has no say over the connection).
+  HttpAgentsClient? _client;
+
   /// Whether the link was up last time we looked, so the layout is asked for
   /// again when it comes back rather than on every snapshot.
   bool _linked = false;
@@ -108,7 +112,14 @@ class _DeckAppState extends State<DeckApp> {
   @override
   void initState() {
     super.initState();
-    _life = AppLifecycleListener(onResume: () => unawaited(_follow()));
+    _life = AppLifecycleListener(
+      onResume: () {
+        // Back from a pocket: the socket the system suspended is dead at the
+        // other end, so try again now instead of waiting out the watchdog.
+        _client?.nudge();
+        unawaited(_follow());
+      },
+    );
     unawaited(_check());
     unawaited(_askBuzz());
   }
@@ -183,7 +194,7 @@ class _DeckAppState extends State<DeckApp> {
       if (cfg != null) {
         if (_source == null) {
           final client = HttpAgentsClient(loadConfig: bundleLoader(path));
-          _source = client;
+          _source = _client = client;
           client.snapshot.addListener(_onLink);
           unawaited(_follow());
         }
