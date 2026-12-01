@@ -6,6 +6,7 @@ import 'package:flutter/foundation.dart';
 import 'agents_client.dart';
 import 'agents_demo_state.dart';
 import 'agents_model.dart';
+import 'deck_layout.dart';
 import 'attention.dart';
 
 /// In-memory [AgentsSource]: the protocol fixture, with commands applied the
@@ -692,6 +693,49 @@ class FakeAgentsSource implements AgentsSource {
   Future<AgentsResult> openArtifact(String path) async {
     calls.add(('openArtifact', path, null));
     return AgentsResult.ok;
+  }
+
+  /// The deck the Mac holds for this screen; null is a service that has
+  /// none, which leaves the screen with what it cached.
+  DeckLayout? deckLayout;
+
+  @override
+  Future<DeckLayout?> layout(int shortestSide) async {
+    calls.add(('layout', '$shortestSide', null));
+    return deckLayout;
+  }
+
+  @override
+  Future<AgentsResult> seedLayout(DeckLayout layout, String form) async {
+    calls.add(('seedLayout', form, layout.toJson()));
+    return AgentsResult.ok;
+  }
+
+  /// What a Mac with an SSH host set up would answer. Tests that want the
+  /// page without a host, or with the host down, set [cloudState] instead.
+  DeckCloud? cloudState;
+
+  @override
+  Future<DeckCloud> cloud() async {
+    calls.add(('cloud', '', null));
+    if (cloudState case final set?) return set;
+    final state = _snapshot.value.state;
+    return DeckCloud(
+      configured: true,
+      host: 'codebox',
+      connection: 'online',
+      lastSeen: DateTime.now(),
+      sessions: state == null ? const [] : state.agents.take(3).toList(),
+    );
+  }
+
+  /// What a send answers; the default is that it went.
+  AgentsResult cloudResult = AgentsResult.ok;
+
+  @override
+  Future<AgentsResult> sendCloud(String sessionId, String text) async {
+    calls.add(('sendCloud', sessionId, {'text': text}));
+    return cloudResult;
   }
 
   @override

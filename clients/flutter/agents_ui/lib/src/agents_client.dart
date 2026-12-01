@@ -6,6 +6,7 @@ import 'package:flutter/foundation.dart';
 
 import 'agents_config.dart';
 import 'agents_model.dart';
+import 'deck_layout.dart';
 
 /// Where the link to the agents daemon stands.
 enum AgentsLink {
@@ -18,8 +19,14 @@ enum AgentsLink {
   /// Event stream up; [AgentsSnapshot.state] is live.
   connected,
 
-  /// Lost or refused; retrying with backoff. The last state (if any) is
-  /// kept so the grid can show it dimmed.
+  /// The stream dropped and is being picked up again, quietly. A reconnect
+  /// takes a second or two and says nothing about the fleet, so the deck
+  /// keeps drawing the last state as though nothing happened. Becomes
+  /// [offline] when the outage outlasts [HttpAgentsClient.offlineAfter].
+  reconnecting,
+
+  /// Lost or refused for long enough to be worth saying. The last state (if
+  /// any) is kept so the grid can show it dimmed.
   offline,
 }
 
@@ -120,6 +127,25 @@ abstract class AgentsSource {
   /// `GET /v1/agents/{id}/prompts` — every prompt of the session, newest
   /// first, as the card lists them behind its turn count.
   Future<List<AgentPrompted>> prompts(String agentId);
+
+  /// `GET /v1/layout?short=<the screen's shortest side in points>` — the
+  /// deck this device draws, which is kept on the Mac under its pairing
+  /// name. Null when the deck cannot be reached or has nothing to say, so
+  /// the caller keeps what it had.
+  Future<DeckLayout?> layout(int shortestSide);
+
+  /// `POST /v1/layout` — hands this screen's own deck to the Mac, which
+  /// takes it only while it holds none for this device. The one time a
+  /// screen writes a layout: afterwards it is set up on the Mac.
+  Future<AgentsResult> seedLayout(DeckLayout layout, String form);
+
+  /// `GET /v1/cloud` — the Codex sessions on another computer that were
+  /// chosen for this deck, with the host and whether it is answering.
+  Future<DeckCloud> cloud();
+
+  /// `POST /v1/cloud/{id}/prompt {"text"}` — puts a line on a chosen remote
+  /// session's queue. Only a session chosen on the Mac can be sent to.
+  Future<AgentsResult> sendCloud(String sessionId, String text);
 
   /// `GET /v1/artifacts` — what the agents made that a browser can open,
   /// newest first.
@@ -341,6 +367,7 @@ class HttpAgentsClient implements AgentsSource {
     this.requestTimeout = const Duration(seconds: 5),
     this.handoffTimeout = const Duration(seconds: 20),
     this.unconfiguredPoll = const Duration(seconds: 5),
+    this.offlineAfter = const Duration(seconds: 20),
     Backoff? backoff,
   }) : _loadConfig = loadConfig ?? AgentsConfig.load,
        _backoff = backoff ?? Backoff() {
@@ -354,6 +381,11 @@ class HttpAgentsClient implements AgentsSource {
   /// Handoff stops the agent and waits for it to exit before answering.
   final Duration handoffTimeout;
   final Duration unconfiguredPoll;
+
+  /// How long the link may be down before the deck says so. Under this, a
+  /// drop is a reconnect the UI stays quiet about; over it, the deck dims
+  /// and the chip appears.
+  final Duration offlineAfter;
   final Backoff _backoff;
 
   final _snapshot = ValueNotifier(
@@ -372,10 +404,22 @@ class HttpAgentsClient implements AgentsSource {
   /// certificate whose fingerprint isn't the paired one.
   bool _pinMismatch = false;
 
+  /// This attempt failed for a reason retrying cannot mend: the wrong
+  /// certificate, or a device the daemon doesn't know. Said at once rather
+  /// than after the grace period, since waiting only hides it.
+  bool _fatal = false;
+
   StreamSubscription<String>? _sub;
   Completer<void>? _streamDone;
   Timer? _sleepTimer;
   Completer<void>? _sleeping;
+
+  /// When the link went down, cleared by the next state that arrives. The
+  /// deck is told only once the outage reaches [offlineAfter], which this
+  /// timer waits out: the retry loop may be asleep for up to 10 s, and an
+  /// outage should be announced on time rather than at the next attempt.
+  DateTime? _downSince;
+  Timer? _offlineTimer;
 
   void _set(AgentsSnapshot s) {
     if (!_closed) _snapshot.value = s;
@@ -448,20 +492,66 @@ class HttpAgentsClient implements AgentsSource {
         problem = _describe(e);
       }
       if (_closed) break;
-      // Keep the last fleet (the grid dims it) and say why we're retrying.
-      _set(
-        AgentsSnapshot(
-          link: AgentsLink.offline,
-          state: _snapshot.value.state,
-          problem: problem,
-        ),
-      );
+      _down(problem);
       await _sleep(_backoff.next());
     }
   }
 
+  /// The stream dropped or was refused. The last fleet stays on screen
+  /// either way; what changes is whether the deck is told. A reconnect
+  /// lands within a second or two, so for the first [offlineAfter] the link
+  /// is [AgentsLink.reconnecting] and the UI says nothing. A problem that
+  /// retrying cannot mend (the wrong certificate, an unpaired device) is
+  /// worth saying at once, so it skips the wait.
+  void _down(String problem) {
+    final now = DateTime.now();
+    final since = _downSince ??= now;
+    final left = offlineAfter - now.difference(since);
+    _offlineTimer?.cancel();
+    _offlineTimer = null;
+    if (_fatal || _pinMismatch || left <= Duration.zero) {
+      _set(_downSnapshot(AgentsLink.offline, problem));
+      return;
+    }
+    _set(_downSnapshot(AgentsLink.reconnecting, problem));
+    _offlineTimer = Timer(left, () {
+      if (_closed || _downSince == null) return;
+      _set(_downSnapshot(AgentsLink.offline, _snapshot.value.problem));
+    });
+  }
+
+  AgentsSnapshot _downSnapshot(AgentsLink link, String? problem) =>
+      AgentsSnapshot(
+        link: link,
+        state: _snapshot.value.state,
+        problem: problem,
+      );
+
+  /// Wakes the link up now rather than at the next retry. A phone that has
+  /// been in a pocket comes back to a socket the system suspended and the
+  /// far end has already given up on: nothing arrives on it, and without
+  /// this the screen waits out the silence watchdog before trying again.
+  void nudge() {
+    if (_closed) return;
+    _backoff.reset();
+    _sleepTimer?.cancel();
+    if (_sleeping case final c? when !c.isCompleted) c.complete();
+    if (_streamDone case final d? when !d.isCompleted) d.complete();
+  }
+
+  /// State arrived: the link is whole again, and the next drop starts its
+  /// own grace period rather than inheriting this one.
+  void _up(AgentsState state) {
+    _downSince = null;
+    _offlineTimer?.cancel();
+    _offlineTimer = null;
+    _backoff.reset();
+    _set(AgentsSnapshot(link: AgentsLink.connected, state: state));
+  }
+
   Future<void> _stream(AgentsConfig cfg) async {
     _pinMismatch = false;
+    _fatal = false;
     final client = _clientFor(cfg);
     final req = await client
         .getUrl(cfg.endpoint(const ['v1', 'events']))
@@ -472,6 +562,7 @@ class HttpAgentsClient implements AgentsSource {
     final res = await req.close().timeout(requestTimeout);
     if (res.statusCode != 200) {
       final body = await _readBody(res);
+      _fatal = res.statusCode == 401 || res.statusCode == 403;
       throw _Problem(_httpProblem(res.statusCode, body));
     }
     final parser = SseParser();
@@ -495,9 +586,7 @@ class HttpAgentsClient implements AgentsSource {
             for (final ev in parser.add(chunk)) {
               if (ev.event != 'state') continue;
               try {
-                final state = AgentsState.fromJson(jsonDecode(ev.data));
-                _backoff.reset();
-                _set(AgentsSnapshot(link: AgentsLink.connected, state: state));
+                _up(AgentsState.fromJson(jsonDecode(ev.data)));
               } catch (_) {
                 // A malformed frame is skipped; the next one replaces it anyway.
               }
@@ -660,6 +749,31 @@ class HttpAgentsClient implements AgentsSource {
 
   /// `GET` [path] and the list under [field] of its JSON object; empty on
   /// any failure.
+  /// One JSON object from the API, or null when it cannot be had. An empty
+  /// answer reads as "nothing yet" rather than an error: the pages that use
+  /// it have something to say either way.
+  Future<Map<String, dynamic>?> _getMap(
+    List<String> path, [
+    Map<String, String>? query,
+  ]) async {
+    final cfg = _config;
+    if (cfg == null) return null;
+    try {
+      var url = cfg.endpoint(path);
+      if (query != null) url = url.replace(queryParameters: query);
+      final req = await _clientFor(
+        cfg,
+      ).getUrl(url).timeout(requestTimeout);
+      final res = await req.close().timeout(requestTimeout);
+      final text = await _readBody(res);
+      if (res.statusCode != 200) return null;
+      final j = jsonDecode(text);
+      return j is Map<String, dynamic> ? j : null;
+    } catch (_) {
+      return null;
+    }
+  }
+
   Future<List<Map<String, dynamic>>> _getList(
     List<String> path,
     String field,
@@ -705,6 +819,33 @@ class HttpAgentsClient implements AgentsSource {
   @override
   Future<AgentsResult> openArtifact(String path) =>
       _postPath(['v1', 'artifacts', 'open'], {'path': path});
+
+  @override
+  Future<DeckLayout?> layout(int shortestSide) async {
+    final json = await _getMap(['v1', 'layout'], {'short': '$shortestSide'});
+    // An older service has no layouts and answers {}: the screen keeps what
+    // it cached rather than jumping to a default deck.
+    if (json == null || json.isEmpty) return null;
+    return DeckLayout.fromJson(json);
+  }
+
+  @override
+  Future<AgentsResult> seedLayout(DeckLayout layout, String form) =>
+      _postPath(['v1', 'layout'], {...layout.toJson(), 'form': form});
+
+  @override
+  Future<DeckCloud> cloud() async =>
+      DeckCloud.fromJson(await _getMap(['v1', 'cloud']));
+
+  // A queue travels over SSH to another computer and back, which takes longer
+  // than anything else the deck sends, so it waits as a handoff does.
+  @override
+  Future<AgentsResult> sendCloud(String sessionId, String text) => _postPath([
+    'v1',
+    'cloud',
+    sessionId,
+    'prompt',
+  ], {'text': text}, false, handoffTimeout);
 
   @override
   Future<AgentsResult> addTask(
@@ -840,6 +981,7 @@ class HttpAgentsClient implements AgentsSource {
   void dispose() {
     _closed = true;
     _sleepTimer?.cancel();
+    _offlineTimer?.cancel();
     if (_sleeping case final c? when !c.isCompleted) c.complete();
     if (_streamDone case final d? when !d.isCompleted) d.complete();
     unawaited(_sub?.cancel());

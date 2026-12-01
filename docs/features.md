@@ -83,9 +83,37 @@ through the tabs of Chrome, Safari, Arc, Brave, Edge, Vivaldi, Opera and Chromiu
 only opens a new tab when none of them has it. macOS asks once whether agents deck may drive your
 browser; until it is allowed, every open is simply a new tab.
 
-On the phone and the tablet it is the last page of the deck: swipe past the agents. The grid is
-7 x 7, and the row of kinds above it (all, page, document, image, sheet) is remembered on the device,
-so it opens showing what it showed last time.
+On the phone and the tablet it is a page past the deck: swipe past the agents. The row of kinds above
+it (all, page, document, image, sheet) is remembered on the device, so it opens showing what it
+showed last time. The menu bar deck has the same page, drawn six tiles across.
+
+## Sessions on another computer
+
+Some of the work runs on a server rather than on the Mac. The Mac watches the Codex sessions on a
+box it reaches over SSH, and the deck has a page of the ones you chose: what each is doing, when it
+last did anything, and whose folder it is (`GET /v1/cloud`). Tapping one writes a line to its queue,
+which Codex takes when its turn ends (`POST /v1/cloud/{id}/prompt`).
+
+It is set up on the Mac, in **Settings → Cloud**: the SSH host, and which of the sessions on it
+belong on the deck. Signing in happens once in a terminal, `agentctl config --ssh username@hostname`,
+because a password or a key passphrase is not something a web page should ask for; the deck shares
+that connection afterwards. The other computer needs the helper at
+`~/.local/bin/agents-deck-codex-reader` and `codex` on its PATH.
+
+A phone shows what was chosen for it and sets nothing up: without a host it says where to go, and
+when the host stops answering it says that instead of showing an empty page.
+
+## Each screen's own deck
+
+How many tiles a screen draws, how thick the context gauge is, what its pages are called, what
+colours it is painted in and whether it buzzes all belong to the screen that draws them, and are set
+up on the Mac in **Settings → Screens**, one section per paired device. An iPhone and an iPad are two
+screens with two decks: a grid that reads well on a tablet is a row of thumbnails on a phone, so a
+phone may go up to 7 across and down and a tablet to 8, and they start at 3 x 5 and 5 x 5.
+
+The screen reads its own (`GET /v1/layout`) when it opens, when the link comes back and when it
+returns to the front, and keeps the last answer so it opens in the right shape before the service has
+been reached. The phone and the tablet have no settings page of their own.
 
 ## Where it shows up
 
@@ -393,6 +421,8 @@ to icons (the browser remembers which). Everything on it is also a command.
 | Home | the deck: a strip with how many agents need you, updates ready and boards waiting; the agents as tiles in pages of 16 (drag one onto another spot to move it); once you have projects, **All** or **By project** over the tiles: By project puts them under a header per project (its name, how many agents, and which of its folders they work in, with a count each), then **No project**, and a chip per project shows only its agents. There a tile moves only by dragging it onto another tile of the same project. This browser remembers the choice; All is the default; **Needs you** and **Ready for you** beside them. A tile opens the agent's page: its question with the answers (keys 1 to 9 answer it), or what it is doing, its context, tokens, cost and turns, a box to send it a prompt (or queue one while it works, listed with **Cancel**), **Interrupt**, **Focus**, **Continue on** another account, **Stop**; a click on the critter picks the folder's hat. A free spot starts an agent in one of your projects, with a first prompt if you like. **Panel** shows the page as the wall panel draws it (Esc leaves) | `agentctl ls`, `agentctl new`, `agentctl move` |
 | Agents | which tools were found and how many agents each has; your projects; whether Claude sessions started elsewhere join the deck by themselves, and the ones running outside the deck (Add to deck); accounts, their colours and the one new agents start in; MCP tokens; what to do [when the Mac is busy](#when-the-mac-is-busy) | `agentctl live`, `agentctl set sessions`, `agentctl accounts`, `agentctl mcp token`, `agentctl cpu limit` |
 | Boards | tabs: **Your boards** (what waits for your approval, then each board with its screen and how it is connected), **Add a board** (over USB, or Look for Bluetooth boards nearby and add one with the code on its screen), **Magic trick**, **USB ports** (forget a port, or say a port is a board). A board's own page: rename, how it is connected and its uplink, its Wi-Fi, Bluetooth, what it may do, its part in the magic trick, update its firmware or install a firmware file of your own, cut off, remove. A new ESP32 on USB appears under Waiting for you; Set it up asks whether it's yours, looks at it, lets you pick the board and installs the firmware with a progress bar | `agentctl devices`, `agentctl ports`, `agentctl flash --board`, `agentctl firmware add`, `agentctl bluetooth` |
+| Screens | one section per paired phone or tablet: the grid every page is drawn in, the "Needs you" page, any page given a grid of its own, how thick the context gauge is, the colour scheme, whether it buzzes and what its pages are called. An iPhone and an iPad keep their own, and neither is set up from the screen itself | `agentctl pair` |
+| Cloud | the SSH host whose Codex sessions the deck watches, whether it is answering, and which of its sessions belong on the deck | `agentctl config --ssh`, `agentctl ls --ssh` |
 | Network | whether paired devices may connect over the network, the Wi-Fi network boards get on USB or Bluetooth, each board's network, whether Bluetooth is on and allowed, pairing a phone or desk panel and the ones paired | `agentctl settings network`, `agentctl link wifi`, `agentctl pair` |
 | General | start when you log in (the service; on Linux the tray app too, when it's installed; on macOS add the app in System Settings > Login Items), bring agents back after a restart, notifications and their sound, install the `agentctl` command | `agentctl settings`, `agentctl install` |
 | Updates | the version you have, what's new, Install and restart; tell me, automatic or never check, Check now; boards with newer firmware | `agentctl update`, `agentctl devices update` |

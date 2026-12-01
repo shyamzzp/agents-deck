@@ -297,6 +297,52 @@ AgentHat autoHatFor(String folder) {
 
 /// A Claude Code account (its own config folder, e.g. personal and work).
 /// Agents carry theirs only while more than one is set up.
+/// Codex sessions running on another computer, which the Mac watches over
+/// SSH. The host and which sessions belong on the deck are chosen on the Mac;
+/// a phone shows what was chosen for it.
+class DeckCloud {
+  const DeckCloud({
+    this.configured = false,
+    this.host = '',
+    this.connection = '',
+    this.lastSeen,
+    this.sessions = const [],
+  });
+
+  /// False until somebody sets an SSH host in Settings on the Mac, which is
+  /// what lets the page say where to go instead of looking broken.
+  final bool configured;
+  final String host;
+
+  /// connecting | online | offline. Empty when no host is set.
+  final String connection;
+
+  /// When the host last said anything.
+  final DateTime? lastSeen;
+
+  /// The chosen sessions, as the deck draws any agent.
+  final List<Agent> sessions;
+
+  bool get online => connection == 'online';
+
+  static DeckCloud fromJson(Object? json) {
+    final m = _map(json);
+    if (m == null) return const DeckCloud();
+    final list = m['sessions'];
+    return DeckCloud(
+      configured: m['configured'] == true,
+      host: _str(m['host']),
+      connection: _str(m['connection']),
+      lastSeen: _time(m['lastSeen']),
+      sessions: [
+        if (list is List)
+          for (final a in list)
+            if (_map(a) case final one?) Agent.fromJson(one),
+      ],
+    );
+  }
+}
+
 class AgentAccount {
   const AgentAccount({
     required this.name,

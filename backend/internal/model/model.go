@@ -319,3 +319,17 @@ func (t Task) Band() int {
 	}
 	return 0
 }
+
+// Cloud is what a device is told about Codex sessions running on another
+// computer, which this one watches over SSH. The sessions are the ones
+// chosen here, in Settings: a phone shows what somebody picked for it, and
+// never the whole list on the other side.
+type Cloud struct {
+	// Configured is false until an SSH host is set, which is what lets a
+	// device say where to go rather than show an empty page.
+	Configured bool      `json:"configured"`
+	Host       string    `json:"host,omitempty"`
+	Connection string    `json:"connection"` // connecting | online | offline
+	LastSeen   time.Time `json:"lastSeen,omitzero"`
+	Sessions   []Agent   `json:"sessions"`
+}

@@ -6,15 +6,18 @@
 package server
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"io/fs"
+	"log"
 	"net"
 	"net/http"
 	"net/url"
 	"os"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -23,6 +26,7 @@ import (
 	"github.com/shyamzzp/agents-deck/backend/internal/devices"
 	"github.com/shyamzzp/agents-deck/backend/internal/groups"
 	"github.com/shyamzzp/agents-deck/backend/internal/hats"
+	"github.com/shyamzzp/agents-deck/backend/internal/layout"
 	"github.com/shyamzzp/agents-deck/backend/internal/model"
 	"github.com/shyamzzp/agents-deck/backend/internal/pets"
 	"github.com/shyamzzp/agents-deck/backend/internal/pki"
@@ -204,12 +208,31 @@ type Server struct {
 	// Admin serves the management API, /admin/v1 (internal/admin): on the
 	// unix socket and on the loopback dashboard behind its session, never on
 	// the network listener. nil: not served.
-	Admin   http.Handler
-	logins  loginCodes
-	apiOnce sync.Once
-	held    stash    // the magic trick: what the receiver holds (stash.go)
-	queue   delivery // typing queued prompts in (queue.go)
-	apiMux  *http.ServeMux
+	Admin http.Handler
+
+	// Cloud is what this computer watches over SSH on another one, as a
+	// device may see it, and CloudSend puts a line on one of those
+	// sessions' queues. Both nil leaves /v1/cloud empty rather than absent,
+	// so a phone can say "not set up" instead of "this service is too old".
+	Cloud     func() model.Cloud
+	CloudSend func(ctx context.Context, id, text string) (int, error)
+
+	// Layout is the deck a device draws: its grid, ring, page names and the
+	// rest, kept on this computer under the device's pairing name. The
+	// device says which kind of screen it is so a phone and a tablet can
+	// differ; nil leaves /v1/layout empty and the screen falls back to what
+	// it drew last.
+	Layout func(device, form string) map[string]any
+
+	// LayoutSeed takes a screen's own deck when this computer holds none for
+	// it: the one time a device may write a layout, so a phone set up before
+	// layouts lived here does not lose what it had.
+	LayoutSeed func(device, form string, body map[string]any) (int, error)
+	logins     loginCodes
+	apiOnce    sync.Once
+	held       stash    // the magic trick: what the receiver holds (stash.go)
+	queue      delivery // typing queued prompts in (queue.go)
+	apiMux     *http.ServeMux
 }
 
 // sharedAPI is one API mux for in-process callers (Dispatch).
@@ -341,6 +364,73 @@ func (s *Server) api() *http.ServeMux {
 			return
 		}
 		w.WriteHeader(http.StatusNoContent)
+	})
+	mux.HandleFunc("GET /v1/layout", func(w http.ResponseWriter, r *http.Request) {
+		if s.Layout == nil {
+			writeJSON(w, http.StatusOK, map[string]any{})
+			return
+		}
+		// A screen says what it is by its shortest side in points, the same
+		// line the deck itself draws between a phone and a tablet. The
+		// caller is whoever's certificate opened the connection; on the
+		// socket there is none, which is the Mac asking for itself.
+		form := layout.FormFor(atoi(r.URL.Query().Get("short")))
+		if r.URL.Query().Get("short") == "" {
+			form = ""
+		}
+		device := ""
+		if d, ok := s.deviceOf(r); ok {
+			device = d.Name
+		}
+		writeJSON(w, http.StatusOK, s.Layout(device, form))
+	})
+	mux.HandleFunc("POST /v1/layout", func(w http.ResponseWriter, r *http.Request) {
+		d, ok := s.deviceOf(r)
+		if !ok || s.LayoutSeed == nil {
+			writeErr(w, http.StatusNotImplemented, "a screen's deck is set up on the computer the service runs on")
+			return
+		}
+		var body map[string]any
+		if json.NewDecoder(io.LimitReader(r.Body, 16<<10)).Decode(&body) != nil {
+			writeErr(w, http.StatusBadRequest, "send the layout as JSON")
+			return
+		}
+		form, _ := body["form"].(string)
+		code, err := s.LayoutSeed(d.Name, form, body)
+		if err != nil {
+			writeErr(w, code, err.Error())
+			return
+		}
+		w.WriteHeader(code)
+	})
+	mux.HandleFunc("GET /v1/cloud", func(w http.ResponseWriter, r *http.Request) {
+		if s.Cloud == nil {
+			writeJSON(w, http.StatusOK, model.Cloud{Sessions: []model.Agent{}})
+			return
+		}
+		writeJSON(w, http.StatusOK, s.Cloud())
+	})
+	mux.HandleFunc("POST /v1/cloud/{id}/prompt", func(w http.ResponseWriter, r *http.Request) {
+		if s.CloudSend == nil {
+			writeErr(w, http.StatusNotImplemented, "no SSH host is set up on this computer")
+			return
+		}
+		var body struct {
+			Text string `json:"text"`
+		}
+		if json.NewDecoder(io.LimitReader(r.Body, 16<<10)).Decode(&body) != nil {
+			writeErr(w, http.StatusBadRequest, `body must be {"text": "…"}`)
+			return
+		}
+		// A queue goes over SSH to another computer, which can be slow.
+		ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
+		defer cancel()
+		code, err := s.CloudSend(ctx, r.PathValue("id"), body.Text)
+		if err != nil {
+			writeErr(w, code, err.Error())
+			return
+		}
+		w.WriteHeader(code)
 	})
 	mux.HandleFunc("GET /v1/agents/{id}/tasks", s.getTasks)
 	mux.HandleFunc("POST /v1/agents/{id}/tasks", s.addTask)
@@ -658,19 +748,30 @@ func (s *Server) events(w http.ResponseWriter, r *http.Request) {
 	h.Set("Content-Type", "text/event-stream")
 	h.Set("Cache-Control", "no-store")
 	h.Set("X-Accel-Buffering", "no")
+	// A deck that keeps saying it is offline looks the same from the device
+	// whether the stream is dropped here or lost on the way, so say which
+	// side ended it and how long it lasted.
+	who, start := callerOf(r), time.Now()
+	ending := "the client went away"
+	defer func() {
+		log.Printf("events %s: %s after %s", who, ending, time.Since(start).Round(time.Second))
+	}()
 	ch, unsub := s.Store.Subscribe()
 	defer unsub()
 	rc := http.NewResponseController(w)
+	writeErr := ""
 	send := func() bool {
 		b, _ := json.Marshal(s.View(s.Store.Snapshot(), callerOf(r)))
 		_ = rc.SetWriteDeadline(time.Now().Add(10 * time.Second))
 		if _, err := fmt.Fprintf(w, "event: state\ndata: %s\n\n", b); err != nil {
+			writeErr = fmt.Sprintf("%v, %d bytes", err, len(b))
 			return false
 		}
 		fl.Flush()
 		return true
 	}
 	if !send() {
+		ending = "the first state could not be written: " + writeErr
 		return
 	}
 	ping := time.NewTicker(15 * time.Second)
@@ -686,11 +787,13 @@ func (s *Server) events(w http.ResponseWriter, r *http.Request) {
 			default:
 			}
 			if !send() {
+				ending = "a state could not be written: " + writeErr
 				return
 			}
 		case <-ping.C:
 			_ = rc.SetWriteDeadline(time.Now().Add(10 * time.Second))
 			if _, err := io.WriteString(w, ": ping\n\n"); err != nil {
+				ending = "a ping could not be written: " + err.Error()
 				return
 			}
 			fl.Flush()
@@ -948,4 +1051,13 @@ func writeJSON(w http.ResponseWriter, code int, v any) {
 
 func writeErr(w http.ResponseWriter, code int, msg string) {
 	writeJSON(w, code, map[string]string{"error": msg})
+}
+
+// atoi is a query value as a number, 0 when it is not one.
+func atoi(s string) int {
+	n, err := strconv.Atoi(s)
+	if err != nil {
+		return 0
+	}
+	return n
 }

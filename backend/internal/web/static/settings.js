@@ -10,7 +10,7 @@ import { petSVG, heartSVG, petKind, levelAt, STAGES, STAGE_NAMES, STAGE_LEVEL, M
 
 import { buildPicker, themes, followThemeChanges } from './theme.js';
 
-const PAGES = ['home', 'agents', 'boards', 'network', 'general', 'appearance', 'updates', 'troubleshoot', 'about'];
+const PAGES = ['home', 'agents', 'boards', 'network', 'cloud', 'screens', 'general', 'appearance', 'updates', 'troubleshoot', 'about'];
 const SCOPES = [
   { value: 'view', text: 'Look only', icon: 'eye', title: 'Sees the deck, nothing more' },
   { value: 'act', text: 'Can answer', icon: 'reply', title: 'Sees the deck and answers agents' },
@@ -468,7 +468,7 @@ async function load(what) {
   const paths = {
     system: '/admin/v1/system', settings: '/admin/v1/settings', devices: '/admin/v1/devices',
     ports: '/admin/v1/ports', update: '/admin/v1/update', agents: '/admin/v1/agents', diag: '/admin/v1/diagnostics',
-    live: '/v1/live', state: '/v1/state', projects: '/admin/v1/projects', accounts: '/v1/accounts', mcp: '/admin/v1/mcp', bt: '/admin/v1/bluetooth', btBoards: '/admin/v1/bluetooth/boards', jobList: '/admin/v1/jobs', cpu: '/admin/v1/cpu',
+    ssh: '/admin/v1/ssh-codex', screens: '/admin/v1/screens', live: '/v1/live', state: '/v1/state', projects: '/admin/v1/projects', accounts: '/v1/accounts', mcp: '/admin/v1/mcp', bt: '/admin/v1/bluetooth', btBoards: '/admin/v1/bluetooth/boards', jobList: '/admin/v1/jobs', cpu: '/admin/v1/cpu',
   };
   try {
     const r = await api('GET', paths[what]);
@@ -486,7 +486,7 @@ const loadAll = (...names) => Promise.all(names.map(load));
 function needs(page) {
   return {
     home: ['update', 'devices', 'ports', 'state'], agent: ['state'], start: ['projects', 'agents', 'state', 'live'], general: ['settings'], agents: ['agents', 'live', 'settings'],
-    boards: ['devices', 'ports', 'settings'], board: ['devices', 'ports', 'settings'], network: ['settings', 'devices'],
+    boards: ['devices', 'ports', 'settings'], board: ['devices', 'ports', 'settings'], network: ['settings', 'devices'], cloud: ['ssh'], screens: ['screens', 'devices'],
     updates: ['update', 'devices'], troubleshoot: ['diag', 'system'], about: ['system', 'update', 'state'],
     newboard: ['ports', 'devices'], flash: ['devices', 'ports'],
     appearance: [],
@@ -4318,6 +4318,19 @@ function drawAbout() {
 // Appearance: the themes are a static file, not service state, so they are
 // fetched once and the page redrawn when they land.
 let themeList = null, themeErr = null;
+
+// The scheme names for a screen's picker. The Appearance page's picker is
+// about this browser's own colours; a screen's belongs to the screen.
+let screenThemes = null;
+function themeNames() {
+  if (!screenThemes) {
+    themes().then((all) => {
+      screenThemes = all.map((t) => t.name).sort((a, b) => a.localeCompare(b));
+      if (S.page === 'screens') draw();
+    }).catch(() => { screenThemes = []; });
+  }
+  return screenThemes;
+}
 function drawAppearance() {
   if (themeErr) return errorBox(`Themes could not be loaded: ${themeErr.message}`, () => { themeErr = null; draw(); });
   if (!themeList) {
@@ -4328,10 +4341,301 @@ function drawAppearance() {
   return buildPicker(themeList, { h, row });
 }
 
+// ---- screens: the deck each paired device draws ----------------------------------------------
+
+// What a screen may be set to. A phone is given less room than a tablet
+// because the same grid is not readable on both (internal/layout).
+const SIDE_MIN = 2;
+const sideMax = (form) => (form === 'phone' ? 7 : 8);
+const RINGS = [1, 2, 3, 4, 6, 8];
+
+/// A shape as the layout holds it: [across, down], or null for "as above".
+const pair = (v) => (Array.isArray(v) && v.length === 2 ? v : null);
+
+// One number with a minus and a plus beside it, as the phone's own settings
+// page draws it.
+function stepper(label, value, min, max, onChange) {
+  const step = (glyph, to, on) => h('button', {
+    class: 'btn sm', type: 'button', disabled: !on,
+    'aria-label': `${label} ${glyph === '+' ? 'more' : 'fewer'}`,
+    onclick: () => onChange(to),
+  }, glyph);
+  return h('span', { class: 'chips' },
+    h('span', { class: 'sub' }, label),
+    step('\u2212', value - 1, value > min),
+    h('span', { class: 'mono' }, String(value)),
+    step('+', value + 1, value < max));
+}
+
+// Across and down together, with what they come to under them.
+function shapeRow(title, meta, shape, form, onShape, onClear) {
+  const [across, down] = shape;
+  const max = sideMax(form);
+  return row(title, meta, [
+    stepper('across', across, SIDE_MIN, max, (v) => onShape([v, down])),
+    stepper('down', down, SIDE_MIN, max, (v) => onShape([across, v])),
+    h('span', { class: 'chip' }, `${across * down} tiles`),
+    onClear ? btn('As above', onClear, 'sm') : null,
+  ], { name: true, pic: ico('panel') });
+}
+
+function drawScreens() {
+  const screens = S.screens?.screens || [];
+  const paired = (S.devices?.devices || []).filter((d) => d.kind === 'network' && !d.revoked);
+  const out = [head('Screens', 'Each deck,', 'set up here')];
+  // A device that has never asked for a layout still gets a row: setting one
+  // up before the phone next connects is the whole point of this page.
+  const rows = [...screens];
+  for (const d of paired) {
+    if (!rows.some((s) => s.device === d.name)) rows.push({ device: d.name, form: '', pending: true });
+  }
+  rows.sort((a, b) => a.device.localeCompare(b.device));
+  if (!rows.length) {
+    out.push(h('div', { class: 'blk pad' },
+      h('p', { class: 'txt' }, 'No phone or tablet is paired yet.'),
+      h('p', { class: 'term inl' }, h('span', { class: 'p' }, '$ '), h('span', { class: 'w' }, 'agentctl pair <name>'))));
+    return out;
+  }
+  for (const screen of rows) {
+    const form = screen.form || 'tablet';
+    const save = (changed) => saveScreen(screen.device, { ...screen, ...changed, form });
+    const shape = pair(screen.default) || (form === 'phone' ? [3, 5] : [5, 5]);
+    const needs = pair(screen.needsYou);
+    const pages = screen.pages && typeof screen.pages === 'object' ? screen.pages : {};
+    const ring = RINGS.includes(screen.ring) ? screen.ring : 4;
+    const body = [
+      shapeRow('Every page', 'The grid each page is drawn in. A page holds as many agents as it has cells.',
+        shape, form, (v) => save({ default: v })),
+      shapeRow('The "Needs you" page', needs ? 'Its own grid' : 'As above',
+        needs || shape, form, (v) => save({ needsYou: v }), needs ? () => save({ needsYou: null }) : null),
+    ];
+    for (const key of Object.keys(pages).sort((a, b) => a - b)) {
+      const own = pair(pages[key]);
+      if (!own) continue;
+      body.push(shapeRow(`Page ${Number(key) + 1}`, 'Its own grid', own, form,
+        (v) => save({ pages: { ...pages, [key]: v } }),
+        () => { const next = { ...pages }; delete next[key]; return save({ pages: next }); }));
+    }
+    body.push(row('Give a page its own grid', 'The rest stay as above.', [
+      h('input', {
+        id: `page-${screen.device}`, type: 'number', min: 1, max: 32, placeholder: 'page',
+        class: 'pg', 'data-k': `page-${screen.device}`,
+      }),
+      btn('Add', () => {
+        const field = $(`#page-${screen.device}`);
+        const page = Number(field.value) - 1;
+        if (!Number.isInteger(page) || page < 0 || page > 31) { toast('Which page? 1 to 32.'); return; }
+        field.value = '';
+        save({ pages: { ...pages, [String(page)]: shape } });
+      }, 'sm'),
+    ], { name: true, pic: ico('plus') }));
+    body.push(row('Context gauge', 'The line around each card, which fills as its context does.',
+      RINGS.map((w) => chip(`${w}`, w === ring ? 'ok' : '', null, {
+        role: 'button', tabindex: '0', style: 'cursor:pointer',
+        onclick: () => save({ ring: w }),
+      })), { name: true, pic: ico('gauge') }));
+
+    const names = themeNames();
+    const theme = screen.theme || STOCK_THEME;
+    body.push(row('Colours', 'The deck in an iTerm2 colour scheme. This screen only.', [
+      names === null
+        ? h('span', { class: 'sub' }, 'loading schemes…')
+        : h('select', {
+          class: 'pick', 'aria-label': `colours for ${screen.device}`, 'data-k': `theme-${screen.device}`,
+          onchange: (e) => save({ theme: e.currentTarget.value === STOCK_THEME ? '' : e.currentTarget.value }),
+        }, [
+          STOCK_THEME,
+          // A name saved by hand that no scheme answers to still shows, so
+          // changing something else does not quietly repaint the screen.
+          ...(theme !== STOCK_THEME && !names.includes(theme) ? [theme] : []),
+          ...names.filter((n) => n !== STOCK_THEME),
+        ].map((n) => h('option', { value: n, text: n, selected: n === theme }))),
+    ], { name: true, pic: ico('magic') }));
+
+    const haptics = screen.haptics && typeof screen.haptics === 'object' ? screen.haptics : { on: true };
+    body.push(row('Haptics', 'What the deck feels like under a thumb. A tablet has nothing to buzz with and stays quiet whatever this says.',
+      [toggle(`Haptics on ${screen.device}`, haptics.on !== false,
+        (on) => save({ haptics: { ...haptics, on } }))],
+      { name: true, pic: ico('power') }));
+
+    const titles = screen.titles && typeof screen.titles === 'object' ? screen.titles : {};
+    for (const key of Object.keys(titles).sort((a, b) => a - b)) {
+      body.push(row(Number(key) === -1 ? 'The "Needs you" page' : `Page ${Number(key) + 1}`, `Called "${titles[key]}"`, [
+        btn('Rename', () => renamePage(screen.device, { ...screen, form }, key, titles), 'sm'),
+        btn('Unname', () => { const next = { ...titles }; delete next[key]; return save({ titles: next }); }, 'sm'),
+      ], { name: true, pic: ico('reply') }));
+    }
+    body.push(row('Name a page', 'What the footer calls it on that screen.', [
+      h('input', { id: `name-page-${screen.device}`, type: 'number', min: 1, max: 32, placeholder: 'page', class: 'pg' }),
+      h('input', { id: `name-text-${screen.device}`, type: 'text', placeholder: 'its name', class: 'pgname' }),
+      btn('Name it', () => {
+        const page = Number($(`#name-page-${screen.device}`).value) - 1;
+        const name = $(`#name-text-${screen.device}`).value.trim();
+        if (!Number.isInteger(page) || page < 0 || page > 31) { toast('Which page? 1 to 32.'); return; }
+        if (!name) { toast('Give it a name.'); return; }
+        $(`#name-page-${screen.device}`).value = '';
+        $(`#name-text-${screen.device}`).value = '';
+        save({ titles: { ...titles, [String(page)]: name } });
+      }, 'sm'),
+    ], { name: true, pic: ico('plus') }));
+
+    out.push(sec(screen.device, screen.pending ? 'never connected' : `${form} \u00b7 ${shape[0]} x ${shape[1]}`,
+      null, h('div', { class: 'blk fit' }, ...body)));
+  }
+  out.push(h('p', { class: 'sub' },
+    'Set up here and read by the screen: a phone and a tablet keep their own, and neither can change it from the deck.'));
+  return out;
+}
+
+const STOCK_THEME = 'agents deck';
+
+// Renaming is a prompt rather than a field in the row: a row of inputs that
+// save as you type fights the four second redraw.
+function renamePage(device, screen, key, titles) {
+  const name = prompt(`What should page ${Number(key) + 1} be called?`, titles[key]);
+  if (name === null) return;
+  const next = { ...titles };
+  if (name.trim()) next[key] = name.trim(); else delete next[key];
+  return saveScreen(device, { ...screen, titles: next });
+}
+
+async function saveScreen(device, layout) {
+  const body = { ...layout };
+  delete body.device;
+  delete body.pending;
+  if (body.needsYou === null) delete body.needsYou;
+  try {
+    const kept = await api('POST', `/admin/v1/devices/${encodeURIComponent(device)}/layout`, body);
+    S.screens = { screens: (S.screens?.screens || []).filter((s) => s.device !== device).concat([{ ...kept, device }]) };
+    draw(true);
+  } catch (e) {
+    toast(e.message);
+  }
+}
+
+// ---- cloud: Codex sessions on another computer, over SSH --------------------------------------
+
+// The connection as a chip: the watcher says online while the helper on the
+// other side keeps talking, and offline once it stops.
+function sshChip(ssh) {
+  if (!ssh.host) return chip('Not set up', 'off st');
+  if (ssh.connection === 'online') return chip('Connected', 'ok st', 'check');
+  if (ssh.connection === 'connecting') return chip('Connecting', 'acc st');
+  return chip('Offline', 'off st', 'offline');
+}
+
+function drawCloud() {
+  const ssh = S.ssh || {};
+  const out = [head('Cloud', 'Sessions on', 'another computer')];
+  const err = h('p', { class: 'sub err', role: 'alert' });
+
+  const meta = ssh.host
+    ? [ssh.connection === 'online' && ssh.lastSeen ? `heard from ${ago(ssh.lastSeen)}` : null, plural((ssh.sessions || []).length, 'session')]
+      .filter(Boolean).join(' \u00b7 ')
+    : 'Codex sessions running on a server you reach over SSH';
+
+  out.push(sec('Host', null, null, h('div', { class: 'blk pad' },
+    row(ssh.host || 'No host yet', meta, [sshChip(ssh)], { name: true, pic: ico('wifi') }),
+    h('div', { class: 'fields' },
+      h('div', { class: 'field' }, h('label', { for: 'ssh-host' }, 'SSH username@hostname, or a name from your SSH config'),
+        h('input', { id: 'ssh-host', type: 'text', autocomplete: 'off', spellcheck: 'false', value: ssh.host || '', 'data-k': 'ssh-host' }))),
+    err,
+    h('div', { class: 'actions' },
+      h('span', { class: 'sub grow' }, 'The deck runs a small helper over SSH and reads the sessions it reports. It never types into them from here.'),
+      ssh.host ? btn('Disconnect', (e) => saveSSHHost('', e.currentTarget, err), 'd') : null,
+      btn('Save', (e) => saveSSHHost($('#ssh-host').value.trim(), e.currentTarget, err))))));
+
+  if (ssh.host) {
+    const pinned = ssh.pinned || [];
+    const chosen = (ssh.sessions || []).filter((x) => pinned.includes(x.id));
+    out.push(sec('On the deck', pinned.length ? `${plural(pinned.length, 'session')} chosen` : null, null,
+      h('div', { class: 'blk fit' },
+        chosen.length ? chosen.map((x) => sshRow(x, true))
+          : pinned.length
+            // Chosen, but the host has not said anything about them yet: a
+            // fresh connection, or one that dropped. Saying "nothing chosen"
+            // here would contradict the count beside the heading.
+            ? row('Waiting for the host', `${plural(pinned.length, 'session')} chosen, none reported yet.`, [], { name: true, pic: ico('wifi'), off: true })
+            : row('Nothing chosen yet', 'Pick the sessions that belong on the phone and the tablet.', [], { name: true, pic: ico('phone'), off: true }))));
+
+    const list = S.sshList;
+    const picker = [];
+    if (S.sshListErr) picker.push(errorBox(S.sshListErr.message, (e) => loadSSHList(e.currentTarget)));
+    else if (!list) picker.push(h('div', { class: 'blk pad' },
+      h('p', { class: 'txt' }, 'Ask the other computer what it is running. Every look is a connection over SSH, so it is asked for rather than followed.'),
+      h('div', { class: 'actions' }, btn('Look for sessions', (e) => loadSSHList(e.currentTarget)))));
+    else if (!list.length) picker.push(h('div', { class: 'blk pad' },
+      h('p', { class: 'txt' }, 'No unarchived Codex sessions on that computer.'),
+      h('div', { class: 'actions' }, btn('Look again', (e) => loadSSHList(e.currentTarget)))));
+    else picker.push(h('div', { class: 'blk fit' }, list.map((x) => sshRow(x, pinned.includes(x.id)))),
+      h('div', { class: 'actions' }, btn('Look again', (e) => loadSSHList(e.currentTarget))));
+    out.push(sec('On that computer', null, null, ...picker));
+  }
+
+  // Signing in wants a password or a key passphrase, and a web page is the
+  // wrong place to ask for either, so the first connection is made in a
+  // terminal and the deck reuses it.
+  out.push(sec('First connection', null, null, h('div', { class: 'blk pad' },
+    h('p', { class: 'txt' }, 'Sign in once from a terminal on this computer. The deck shares that connection afterwards, so it never asks for your password or passphrase.'),
+    h('p', { class: 'term inl' }, h('span', { class: 'p' }, '$ '), h('span', { class: 'w' }, 'agentctl config --ssh username@hostname')),
+    h('p', { class: 'txt dim' }, 'The other computer needs the helper at ~/.local/bin/agents-deck-codex-reader, and codex on its PATH.'))));
+
+  return out;
+}
+
+// The sessions on the other computer, asked for when you open the picker
+// rather than followed: each list is an SSH round trip, and a session you
+// have not chosen is of no interest to the deck.
+async function loadSSHList(el) {
+  if (el) el.disabled = true;
+  S.sshListErr = null;
+  try {
+    S.sshList = await api('GET', `/admin/v1/ssh-codex/sessions?host=${encodeURIComponent(S.ssh?.host || '')}`);
+  } catch (e) {
+    S.sshListErr = e;
+  }
+  if (S.page === 'cloud') draw(true);
+}
+
+async function setSSHPin(id, on, el) {
+  el.disabled = true;
+  try {
+    const r = await api('POST', '/admin/v1/ssh-codex/pins', { host: S.ssh.host, id, pinned: on });
+    S.ssh = r.state;
+    toast(on ? 'Added to the deck.' : 'Taken off the deck.');
+    draw(true);
+  } catch (e) {
+    toast(e.message);
+    el.disabled = false;
+  }
+}
+
+// One session as a row, named by its title and placed by its folder.
+function sshRow(session, pinned) {
+  const when = session.lastActive ? ago(session.lastActive) : '';
+  const meta = [session.folder, session.status, when].filter(Boolean).join(' \u00b7 ');
+  return row(session.title || session.folder || session.id.slice(0, 8), meta,
+    [toggle(`Show ${session.title || 'this session'} on the deck`, pinned, (on, el) => setSSHPin(session.id, on, el), { key: `pin-${session.id}` })],
+    { name: true, pic: ico('panel') });
+}
+
+async function saveSSHHost(host, el, err) {
+  err.textContent = '';
+  el.disabled = true;
+  try {
+    S.ssh = await api('POST', '/admin/v1/ssh-codex', { host });
+    toast(host ? `Saved ${host}.` : 'Disconnected.');
+    draw(true);
+  } catch (e) {
+    err.textContent = e.message;
+    el.disabled = false;
+  }
+}
+
 const DRAW = {
   home: ['home-body', drawHome], agent: ['agent-body', drawAgent], start: ['start-body', drawStart], general: ['general-body', drawGeneral], agents: ['agents-body', drawAgents], boards: ['boards-body', drawBoards],
   board: ['board-body', drawBoard], newboard: ['newboard-body', drawNewBoard], flash: ['newboard-body', drawFlash], network: ['network-body', drawNetwork],
-  updates: ['updates-body', drawUpdates], troubleshoot: ['troubleshoot-body', drawTroubleshoot], about: ['about-body', drawAbout],
+  cloud: ['cloud-body', drawCloud], screens: ['screens-body', drawScreens], updates: ['updates-body', drawUpdates], troubleshoot: ['troubleshoot-body', drawTroubleshoot], about: ['about-body', drawAbout],
   appearance: ['appearance-body', drawAppearance],
 };
 
@@ -4386,6 +4690,7 @@ async function route(initial) {
   S.page = page; S.arg = arg;
   if (page === 'newboard' && (!S.nb || S.nb.port !== arg)) S.nb = { port: arg, step: 1, choice: '' };
   if (changed) { S.open = { wifi: '', rename: '', project: '' }; S.confirmLoginOff = false; agentView = null; S.today = null; }
+  if (page !== 'cloud') { S.sshList = null; S.sshListErr = null; }
   if (page !== 'start') S.startForm = null;
   if (page !== 'home') S.panel = false; // Panel view is a way to see Home
   const section = SECTION[page] || page;

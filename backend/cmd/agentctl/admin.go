@@ -58,6 +58,11 @@ func wireAdmin(a *admin.Admin, srv *server.Server, hub *link.Hub, links *link.Ma
 	a.WifiSSID, a.WifiDefault = wifi.SSID, srv.LinkWifiDefault
 	a.SendWifi, a.SendDefault = hub.SendWifi, hub.SendDefault
 	a.NetworkOn = network
+	// The phones read the chosen remote sessions and send to them over /v1;
+	// the watcher and the choosing both live in the management API.
+	srv.Cloud, srv.CloudSend = a.CloudState, a.SendToCloud
+	// Each screen's own deck, kept here and read by the screen that draws it.
+	srv.Layout, srv.LayoutSeed = a.DeviceLayout, a.SeedLayout
 	a.PairInfo = func() (string, string) {
 		if srv.CA == nil {
 			return "", ""

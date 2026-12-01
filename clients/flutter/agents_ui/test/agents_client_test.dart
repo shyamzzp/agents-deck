@@ -457,6 +457,10 @@ void main() {
     late Map<String, String> pem;
     late String serverFp;
     final answers = <Map<String, dynamic>>[];
+
+    /// The query of every layout request, so a test can see what the screen
+    /// told the Mac about itself.
+    final asked = <String>[];
     var answerStatus = 204;
     var rejectAll = false;
     final streams = <HttpResponse>[];
@@ -520,6 +524,17 @@ void main() {
         } else {
           res.statusCode = 409;
           res.write('{"error":"this pet isn\'t an egg ready to hatch"}');
+        }
+        return res.close();
+      }
+      if (req.uri.path == '/v1/layout') {
+        // The screen says how big it is; the Mac answers with that screen's
+        // own deck. An empty answer is a service that keeps none.
+        asked.add(req.uri.query);
+        if (req.uri.queryParameters['short'] == '0') {
+          res.write('{}');
+        } else {
+          res.write('{"form":"phone","default":[3,4],"ring":2}');
         }
         return res.close();
       }
@@ -682,6 +697,43 @@ void main() {
       },
     );
 
+    test('a nudge retries at once instead of waiting out the backoff', () async {
+      final c = HttpAgentsClient(
+        loadConfig: () => (cfg(), null),
+        silenceTimeout: const Duration(milliseconds: 200),
+        offlineAfter: const Duration(milliseconds: 100),
+        // Without the nudge this test would wait half a minute.
+        backoff: Backoff(initial: const Duration(seconds: 30)),
+      );
+      addTearDown(c.dispose);
+      await until(c, (s) => s.link == AgentsLink.connected);
+      final s = await until(c, (x) => x.link == AgentsLink.offline);
+      expect(s.problem, 'stream went silent');
+      c.nudge();
+      await until(c, (x) => x.link == AgentsLink.connected);
+    });
+
+    test('a screen is given the deck the Mac keeps for it', () async {
+      final c = HttpAgentsClient(loadConfig: () => (cfg(), null));
+      addTearDown(c.dispose);
+      await until(c, (s) => s.link == AgentsLink.connected);
+      final layout = await c.layout(390);
+      expect(layout, isNotNull);
+      expect(layout!.fallback, const DeckShape(3, 4));
+      expect(layout.ring, 2);
+      expect(
+        asked.last,
+        'short=390',
+        reason: 'the screen says its shortest side, so a phone and a tablet '
+            'can be told apart',
+      );
+      expect(
+        await c.layout(0),
+        isNull,
+        reason: 'a service that keeps no layouts leaves the screen as it was',
+      );
+    });
+
     test('a server from another CA is refused', () async {
       final c = HttpAgentsClient(
         loadConfig: () => (cfg(ca: 'other'), null),
@@ -697,6 +749,10 @@ void main() {
     test('a device certificate from another CA never gets in', () async {
       final c = HttpAgentsClient(
         loadConfig: () => (cfg(device: 'stranger'), null),
+        // The daemon drops the connection during the handshake, which from
+        // here is indistinguishable from a blip, so the grace would hold the
+        // link at reconnecting. This test is about the refusal, not the wait.
+        offlineAfter: Duration.zero,
         backoff: Backoff(initial: const Duration(milliseconds: 50)),
       );
       addTearDown(c.dispose);
@@ -733,6 +789,7 @@ void main() {
         final c = HttpAgentsClient(
           loadConfig: () => (cfg(), null),
           silenceTimeout: const Duration(milliseconds: 300),
+          offlineAfter: const Duration(milliseconds: 100),
           backoff: Backoff(initial: const Duration(seconds: 5)),
         );
         addTearDown(c.dispose);
@@ -746,6 +803,45 @@ void main() {
         );
       },
     );
+
+    test('a blip reads as reconnecting, and only then as offline', () async {
+      final c = HttpAgentsClient(
+        loadConfig: () => (cfg(), null),
+        silenceTimeout: const Duration(milliseconds: 200),
+        offlineAfter: const Duration(seconds: 3),
+        backoff: Backoff(initial: const Duration(seconds: 5)),
+      );
+      addTearDown(c.dispose);
+      await until(c, (s) => s.link == AgentsLink.connected);
+      final s = await until(c, (s) => s.link == AgentsLink.reconnecting);
+      expect(
+        s.state!.agents,
+        hasLength(11),
+        reason: 'a reconnect says nothing about the fleet, so it stays',
+      );
+      expect(
+        c.snapshot.value.link,
+        AgentsLink.reconnecting,
+        reason: 'still inside the grace period',
+      );
+      // The retry loop sleeps for 5 s here, so reaching offline at all is the
+      // grace timer firing rather than the next attempt failing.
+      final late = await until(c, (x) => x.link == AgentsLink.offline);
+      expect(late.state!.agents, hasLength(11));
+    });
+
+    test('an unpaired device is offline at once, grace or not', () async {
+      rejectAll = true;
+      addTearDown(() => rejectAll = false);
+      final c = HttpAgentsClient(
+        loadConfig: () => (cfg(), null),
+        offlineAfter: const Duration(minutes: 5),
+        backoff: Backoff(initial: const Duration(milliseconds: 50)),
+      );
+      addTearDown(c.dispose);
+      final s = await until(c, (x) => x.link == AgentsLink.offline);
+      expect(s.problem, startsWith('not paired'));
+    });
 
     test('no pairing values: unconfigured, then picks them up', () async {
       AgentsConfig? current;

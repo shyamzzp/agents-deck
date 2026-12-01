@@ -2,7 +2,6 @@
 // page 1 changed from 5x5 to 3x3, which also changed page 2 and left behind a
 // page that stayed when page 1 was put back.
 
-import 'package:agents_deck_mobile/main.dart';
 import 'package:agents_deck_ui/agents_deck_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
 
